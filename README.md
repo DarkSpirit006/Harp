@@ -4,18 +4,30 @@
 
 > **Early prototype — not a finished downloader.** The repository contains a Flutter UI scaffold and a Python desktop-worker foundation. The Windows/Linux/macOS/Android runners are generated locally with Flutter and are not included in this source snapshot. The Android native download adapter, durable queue/history, packaging, release signing, and real-source end-to-end testing are not implemented. Use only media you are authorized to access and download.
 
+## Revamp
+
+The cross-platform redesign and self-contained runtime work is tracked in [issue #1](https://github.com/DarkSpirit006/Harp/issues/1) and the [revamp branch](https://github.com/DarkSpirit006/Harp/tree/revamp/self-contained-cross-platform).
+
+- [Implementation plan and architecture](docs/REVAMP_IMPLEMENTATION_PLAN.md)
+- [Product UI specification](docs/PRODUCT_UI_SPEC.md)
+- [Self-contained runtime and distribution design](docs/SELF_CONTAINED_RUNTIME.md)
+- [Engineering agent instructions](AGENTS.md)
+
+The target is a modern Flutter application for Windows, Linux, macOS, and Android. Desktop releases will bundle a private Python/yt-dlp runtime, JavaScript support, and FFmpeg. Android will use a native Kotlin engine and platform-owned background execution. These are targets, not completed features.
+
 ## What is in this repository
 
 - `apps/app/` — responsive Flutter UI (queue, history, settings), desktop worker client, and the supplied Harp seal-download icon asset.
 - `engines/desktop_worker/` — versioned JSON-lines Python worker with an optional yt-dlp adapter.
 - `media-downloader-technical-spec.md` — research baseline, architecture, risks, and roadmap.
+- `docs/` — revamp product, UI, runtime, and implementation specifications.
 - `.github/workflows/` — Python worker tests and Flutter build checks.
 
 The Flutter app is a prototype UI, not evidence of feature parity with Seal or any other downloader. The project does not copy Seal source or branding.
 
 ## Requirements
 
-- Flutter **3.50.3** (Dart 3.6+) for the pinned CI baseline. A compatible newer stable version may also work.
+- Flutter **3.50.3** with Dart **3.14.3** for the pinned CI baseline. The app package declares Dart 3.13+ to satisfy the standalone `material_ui` dependency.
 - Python 3.11+ for desktop engine tasks.
 - Windows desktop development: Visual Studio 2022 with the **Desktop development with C++** workload and Windows SDK.
 - Linux desktop development: GTK 3 development libraries, CMake, Ninja, and a C++ toolchain.
@@ -94,7 +106,7 @@ CI runs Python worker tests and Flutter analysis/build checks. CI success is not
 - Pause/resume is not implemented by the desktop worker. A successful yt-dlp process exit is not independent file verification.
 - Site support varies with yt-dlp, authentication, extractor changes, and source policy. No site is guaranteed.
 
-See [the technical specification](media-downloader-technical-spec.md) and [contribution guide](CONTRIBUTING.md) before making changes.
+See [the technical specification](media-downloader-technical-spec.md), [revamp plan](docs/REVAMP_IMPLEMENTATION_PLAN.md), and [contribution guide](CONTRIBUTING.md) before making changes.
 
 ## Publish the source to GitHub
 
