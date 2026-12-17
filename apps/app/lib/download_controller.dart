@@ -6,11 +6,12 @@ import 'package:flutter/foundation.dart';
 
 import 'worker_client.dart';
 
-enum DownloadStatus { submitting, queued, extracting, downloading, processing, completed, failed, canceled }
+enum DownloadStatus { submitting, queued, extracting, downloading, processing, verifying, publishing, completed, failed, canceled }
 
 class DownloadTask {
   DownloadTask({
     required this.id,
+    required this.attemptId,
     required this.url,
     required this.outputDirectory,
     required this.mode,
@@ -19,6 +20,8 @@ class DownloadTask {
   });
 
   final String id;
+  final String attemptId;
+  int lastSequence = 0;
   final String url;
   final String outputDirectory;
   final String mode;
@@ -35,6 +38,7 @@ class DownloadTask {
   String? stage;
 
   String get displayTitle => title ?? _hostLabel(url);
+  String get displaySource => _hostLabel(url);
 
   static String _hostLabel(String value) {
     try {
@@ -51,6 +55,7 @@ class DownloadController extends ChangeNotifier {
   final List<DownloadTask> tasks = <DownloadTask>[];
   final Map<String, String> _requestToTask = <String, String>{};
   Map<String, dynamic>? capabilities;
+  String? engineSessionId;
   bool isConnecting = false;
   String? connectionMessage;
   bool get isConnected => _worker != null;
@@ -66,6 +71,7 @@ class DownloadController extends ChangeNotifier {
       _worker = worker;
       _eventSubscription = worker.events.listen(_onEvent);
       capabilities = await worker.waitForHandshake();
+      engineSessionId = worker.engineSessionId;
       connectionMessage = capabilities?['ytDlpInstalled'] == true
           ? 'Desktop worker and yt-dlp are ready.'
           : 'Worker connected, but yt-dlp is not installed in its Python environment.';
@@ -107,12 +113,20 @@ class DownloadController extends ChangeNotifier {
     }
     final worker = _worker;
     if (worker == null) return 'Connect the desktop engine before adding a download.';
-    if (!canDownload) return 'Install yt-dlp in the worker Python environment before downloading.';
+    if (!canDownload) return 'The desktop engine is not ready for media downloads.';
+    if (mode == 'audio' && capabilities?['audioExtraction'] != true) {
+      return 'Audio extraction is unavailable because no explicit FFmpeg runtime is configured.';
+    }
+    if ((formatId?.contains('+') ?? false) && capabilities?['ffmpegConfigured'] != true) {
+      return 'Combined video and audio formats are unavailable without app-managed FFmpeg.';
+    }
 
     final id = _newId('task');
+    final attemptId = _newId('attempt');
     final requestId = _newId('request');
     final task = DownloadTask(
       id: id,
+      attemptId: attemptId,
       url: normalizedUrl,
       outputDirectory: outputDirectory.trim(),
       mode: mode,
@@ -128,6 +142,7 @@ class DownloadController extends ChangeNotifier {
         'requestId': requestId,
         'command': 'enqueue',
         'taskId': id,
+        'attemptId': attemptId,
         'url': normalizedUrl,
         'mode': mode,
         'outputDirectory': outputDirectory.trim(),
@@ -146,12 +161,15 @@ class DownloadController extends ChangeNotifier {
   Future<void> cancel(String taskId) async {
     final worker = _worker;
     if (worker == null) return;
+    final task = _findTask(taskId);
+    if (task == null || <DownloadStatus>{DownloadStatus.completed, DownloadStatus.failed, DownloadStatus.canceled}.contains(task.status)) return;
     try {
       worker.send(<String, dynamic>{
         'protocolVersion': workerProtocolVersion,
         'requestId': _newId('cancel'),
         'command': 'cancel',
         'taskId': taskId,
+        'attemptId': task.attemptId,
       });
     } catch (_) {
       // A worker exit event will update the task state if applicable.
@@ -161,6 +179,18 @@ class DownloadController extends ChangeNotifier {
   void _onEvent(Map<String, dynamic> event) {
     final taskId = event['taskId'] as String? ?? _requestToTask[event['requestId']];
     final task = taskId == null ? null : _findTask(taskId);
+    if (task != null) {
+      final attemptId = event['attemptId'];
+      final sessionId = event['engineSessionId'];
+      final sequence = event['sequence'];
+      if ((attemptId != null && attemptId != task.attemptId) ||
+          (sessionId != null && engineSessionId != null && sessionId != engineSessionId) ||
+          (sequence != null && sequence is! int) ||
+          (sequence is int && sequence <= task.lastSequence)) {
+        return;
+      }
+      if (sequence is int) task.lastSequence = sequence;
+    }
     if (event['type'] == 'accepted' && event['capabilities'] is Map<String, dynamic>) {
       capabilities = event['capabilities'] as Map<String, dynamic>;
       connectionMessage = 'Desktop engine connected';
@@ -176,6 +206,8 @@ class DownloadController extends ChangeNotifier {
             'extracting' => DownloadStatus.extracting,
             'downloading' => DownloadStatus.downloading,
             'processing' => DownloadStatus.processing,
+            'verifying' => DownloadStatus.verifying,
+            'publishing' => DownloadStatus.publishing,
             _ => task.status,
           };
           if (event['title'] is String && (event['title'] as String).isNotEmpty) {
@@ -198,9 +230,17 @@ class DownloadController extends ChangeNotifier {
           if (media is Map<String, dynamic>) task.title = media['title'] as String?;
           break;
         case 'completed':
+          final outputFileName = event['outputFileName'];
+          if (event['verified'] != true || outputFileName is! String ||
+              !_verifyPublishedOutput(task, outputFileName)) {
+            task.status = DownloadStatus.failed;
+            task.error = 'The worker did not provide a readable, verified output file.';
+            task.stage = 'output verification failed';
+            break;
+          }
           task.status = DownloadStatus.completed;
           task.progress = 1;
-          task.stage = 'engine completed; verify output';
+          task.stage = 'verified and published';
           break;
         case 'canceled':
           task.status = DownloadStatus.canceled;
@@ -221,8 +261,11 @@ class DownloadController extends ChangeNotifier {
       final code = event['exitCode'];
       connectionMessage = 'Desktop engine stopped (exit $code)';
       _worker = null;
-      for (final item in tasks.where((item) => item.status == DownloadStatus.downloading ||
-          item.status == DownloadStatus.processing || item.status == DownloadStatus.extracting)) {
+      for (final item in tasks.where((item) => !<DownloadStatus>{
+        DownloadStatus.completed,
+        DownloadStatus.failed,
+        DownloadStatus.canceled,
+      }.contains(item.status))) {
         item.status = DownloadStatus.failed;
         item.error = 'The worker stopped unexpectedly. Re-add the task to retry.';
       }
@@ -237,6 +280,29 @@ class DownloadController extends ChangeNotifier {
       if (task.id == id) return task;
     }
     return null;
+  }
+
+  static bool _verifyPublishedOutput(DownloadTask task, String outputFileName) {
+    if (outputFileName.isEmpty || outputFileName == '.' || outputFileName == '..' ||
+        outputFileName.contains('/') || outputFileName.contains('\\')) {
+      return false;
+    }
+    final separator = Platform.pathSeparator;
+    final file = File('${task.outputDirectory}$separator$outputFileName');
+    try {
+      if (FileSystemEntity.typeSync(file.path, followLinks: false) != FileSystemEntityType.file ||
+          file.lengthSync() <= 0) {
+        return false;
+      }
+      final handle = file.openSync(mode: FileMode.read);
+      try {
+        return handle.readByteSync() >= 0;
+      } finally {
+        handle.closeSync();
+      }
+    } on FileSystemException {
+      return false;
+    }
   }
 
   static bool _isAbsolutePath(String path) {

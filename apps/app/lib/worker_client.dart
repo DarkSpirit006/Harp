@@ -16,6 +16,7 @@ class DesktopWorkerClient {
   late final StreamSubscription<String> _stderrSubscription;
   late final Future<int> _exitCode;
   bool _closed = false;
+  String? engineSessionId;
 
   Stream<Map<String, dynamic>> get events => _events.stream;
   Future<int> get exitCode => _exitCode;
@@ -80,6 +81,7 @@ class DesktopWorkerClient {
         }
         if (!_handshake.isCompleted && decoded['type'] == 'accepted' &&
             decoded['capabilities'] is Map<String, dynamic>) {
+          engineSessionId = decoded['engineSessionId'] as String?;
           _handshake.complete(decoded['capabilities'] as Map<String, dynamic>);
         }
         _events.add(decoded);

@@ -1,0 +1,10 @@
+Package: harp-ui-preview
+Version: 0.1.0
+Section: video
+Priority: optional
+Architecture: amd64
+Maintainer: Harp contributors
+Depends: libc6, libgcc-s1, libglib2.0-0, libgtk-3-0, libstdc++6, liblzma5
+Description: Harp user interface preview (engine unavailable)
+ Harp UI preview for Linux x86_64. This package does not include the media engine
+ or provide media downloads. It is a developer preview, not a supported downloader.

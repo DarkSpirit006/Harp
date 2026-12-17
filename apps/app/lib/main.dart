@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/material.dart';
 
 import 'download_controller.dart';
 
@@ -248,17 +248,63 @@ class _NavButton extends StatelessWidget {
 class _BrandMark extends StatelessWidget {
   const _BrandMark({required this.size});
   final double size;
+
   @override
-  Widget build(BuildContext context) => ClipRRect(
-    borderRadius: BorderRadius.circular(size * 0.24),
-    child: Image.asset(
-      'assets/harp_seal_icon.png',
-      width: size,
-      height: size,
-      fit: BoxFit.cover,
-      semanticLabel: 'Harp seal download icon',
+  Widget build(BuildContext context) => SizedBox.square(
+    dimension: size,
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.primaryContainer,
+        borderRadius: BorderRadius.circular(size * 0.24),
+      ),
+      child: CustomPaint(
+        painter: _HarpMarkPainter(
+          color: Theme.of(context).colorScheme.onPrimaryContainer,
+        ),
+        child: const Semantics(label: 'Harp symbol', child: SizedBox.expand()),
+      ),
     ),
   );
+}
+
+/// Small original vector mark; no third-party imagery or fonts are bundled.
+class _HarpMarkPainter extends CustomPainter {
+  const _HarpMarkPainter({required this.color});
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final scale = size.shortestSide / 40;
+    final origin = Offset((size.width - 40 * scale) / 2, (size.height - 40 * scale) / 2);
+    canvas.save();
+    canvas.translate(origin.dx, origin.dy);
+    canvas.scale(scale);
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.2
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final frame = Path()
+      ..moveTo(11, 32)
+      ..cubicTo(13, 27, 13, 19, 16, 10)
+      ..cubicTo(17, 7, 20, 6, 26, 7)
+      ..lineTo(29, 8)
+      ..cubicTo(26, 15, 26, 23, 29, 32)
+      ..moveTo(11, 32)
+      ..quadraticBezierTo(20, 35, 29, 32);
+    canvas.drawPath(frame, stroke);
+    for (var i = 0; i < 5; i++) {
+      final x = 16.5 + i * 2.45;
+      final top = 11.0 + i * 0.24;
+      canvas.drawLine(Offset(x, top), Offset(x + 0.15, 31 - i * 0.08), stroke);
+    }
+    canvas.drawCircle(const Offset(11, 32), 1.6, Paint()..color = color);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_HarpMarkPainter oldDelegate) => oldDelegate.color != color;
 }
 
 class _EnginePill extends StatelessWidget {
@@ -415,9 +461,14 @@ class _DownloadComposerState extends State<DownloadComposer> {
           const SizedBox(height: 14),
           LayoutBuilder(builder: (context, constraints) {
             final modeControl = SegmentedButton<String>(
-              segments: const [
-                ButtonSegment(value: 'video', label: Text('Video'), icon: Icon(Icons.smart_display_outlined)),
-                ButtonSegment(value: 'audio', label: Text('Audio'), icon: Icon(Icons.headphones_rounded)),
+              segments: [
+                const ButtonSegment(value: 'video', label: Text('Video'), icon: Icon(Icons.smart_display_outlined)),
+                ButtonSegment(
+                  value: 'audio',
+                  label: const Text('Audio'),
+                  icon: const Icon(Icons.headphones_rounded),
+                  enabled: widget.controller.capabilities?['audioExtraction'] == true,
+                ),
               ],
               selected: <String>{_mode},
               onSelectionChanged: (selection) => setState(() => _mode = selection.first),
@@ -445,6 +496,13 @@ class _DownloadComposerState extends State<DownloadComposer> {
             }
             return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [modeControl, const SizedBox(height: 12), options]);
           }),
+          if (widget.controller.capabilities?['audioExtraction'] != true) ...[
+            const SizedBox(height: 6),
+            Text(
+              'Audio conversion needs a configured private FFmpeg runtime and is currently unavailable.',
+              style: theme.textTheme.bodySmall?.copyWith(color: _muted),
+            ),
+          ],
           const SizedBox(height: 14),
           TextField(
             controller: _outputController,
@@ -538,7 +596,7 @@ class DownloadTaskCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final active = <DownloadStatus>{DownloadStatus.submitting, DownloadStatus.queued, DownloadStatus.extracting, DownloadStatus.downloading, DownloadStatus.processing}.contains(task.status);
+    final active = <DownloadStatus>{DownloadStatus.submitting, DownloadStatus.queued, DownloadStatus.extracting, DownloadStatus.downloading, DownloadStatus.processing, DownloadStatus.verifying, DownloadStatus.publishing}.contains(task.status);
     final isFailed = task.status == DownloadStatus.failed;
     return Card(
       child: Padding(
@@ -550,7 +608,7 @@ class DownloadTaskCard extends StatelessWidget {
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(task.displayTitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800)),
               const SizedBox(height: 4),
-              Text(task.url, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall?.copyWith(color: _muted)),
+              Text(task.displaySource, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall?.copyWith(color: _muted)),
             ])),
             const SizedBox(width: 10),
             _StatusChip(status: task.status),
@@ -566,7 +624,7 @@ class DownloadTaskCard extends StatelessWidget {
                 Text('~${_duration(task.etaSeconds!)} left', style: theme.textTheme.labelSmall?.copyWith(color: _muted)),
             ]),
           ],
-          if (task.status == DownloadStatus.queued || task.status == DownloadStatus.extracting || task.status == DownloadStatus.submitting) ...[
+          if (task.status == DownloadStatus.queued || task.status == DownloadStatus.extracting || task.status == DownloadStatus.submitting || task.status == DownloadStatus.verifying || task.status == DownloadStatus.publishing) ...[
             const SizedBox(height: 12),
             Row(children: [
               const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
@@ -583,7 +641,7 @@ class DownloadTaskCard extends StatelessWidget {
             Row(children: [
               const Icon(Icons.verified_outlined, size: 16, color: Color(0xFF238A62)),
               const SizedBox(width: 7),
-              Expanded(child: Text('Engine finished. Verify the file in the destination before treating it as complete.', style: theme.textTheme.bodySmall?.copyWith(color: _muted))),
+              Expanded(child: Text('Output verified and published to the selected folder.', style: theme.textTheme.bodySmall?.copyWith(color: _muted))),
             ]),
           ],
           if (active) ...[
@@ -614,11 +672,13 @@ class _StatusChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final (label, color) = switch (status) {
-      DownloadStatus.completed => ('Engine done', const Color(0xFF238A62)),
+      DownloadStatus.completed => ('Verified', const Color(0xFF238A62)),
       DownloadStatus.failed => ('Failed', Theme.of(context).colorScheme.error),
       DownloadStatus.canceled => ('Canceled', _muted),
       DownloadStatus.downloading => ('Downloading', _accent),
       DownloadStatus.processing => ('Processing', _accent),
+      DownloadStatus.verifying => ('Verifying', _accent),
+      DownloadStatus.publishing => ('Publishing', _accent),
       DownloadStatus.extracting => ('Extracting', _accent),
       DownloadStatus.queued => ('Queued', _muted),
       DownloadStatus.submitting => ('Adding', _muted),
@@ -637,7 +697,9 @@ String _statusLabel(DownloadStatus status) => switch (status) {
   DownloadStatus.extracting => 'Reading media information',
   DownloadStatus.downloading => 'Downloading',
   DownloadStatus.processing => 'Post-processing',
-  DownloadStatus.completed => 'Engine finished',
+  DownloadStatus.verifying => 'Checking the output file',
+  DownloadStatus.publishing => 'Publishing to the selected folder',
+  DownloadStatus.completed => 'Verified and published',
   DownloadStatus.failed => 'Failed',
   DownloadStatus.canceled => 'Canceled',
 };

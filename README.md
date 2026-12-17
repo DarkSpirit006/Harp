@@ -2,11 +2,11 @@
 
 **Harp** is the provisional name for a local-first media downloader. Name and trademark clearance have not been performed; the name may change before release.
 
-> **Early prototype — not a finished downloader.** The repository contains a Flutter UI scaffold and a Python desktop-worker foundation. The Windows/Linux/macOS/Android runners are generated locally with Flutter and are not included in this source snapshot. The Android native download adapter, durable queue/history, packaging, release signing, and real-source end-to-end testing are not implemented. Use only media you are authorized to access and download.
+> **Early prototype — not a finished downloader.** The repository contains a Flutter UI shell, a checked-in Linux runner, and a Python desktop-worker foundation. No private engine bundle, durable queue/history, Android engine, or release-ready package is included. CI can produce an explicitly UI-only Linux preview package; it is not a supported downloader. Windows/macOS/Android runners and real-source end-to-end tests remain unimplemented. Use only media you are authorized to access and download.
 
 ## What is in this repository
 
-- `apps/app/` — responsive Flutter UI (queue, history, settings), desktop worker client, and the supplied Harp seal-download icon asset.
+- `apps/app/` — responsive Flutter UI (queue, history, settings), development desktop-worker client, and a small original vector Harp mark.
 - `engines/desktop_worker/` — versioned JSON-lines Python worker with an optional yt-dlp adapter.
 - `media-downloader-technical-spec.md` — research baseline, architecture, risks, and roadmap.
 - `.github/workflows/` — Python worker tests and Flutter build checks.
@@ -24,23 +24,15 @@ The Flutter app is a prototype UI, not evidence of feature parity with Seal or a
 
 ## First-time setup
 
-Clone or extract the repository, then create the Flutter platform runners from the app directory. For Windows:
+The repository currently checks in the Linux runner based on Flutter 3.50.3's official template. From `apps/app` on a Linux host, run:
 
-```powershell
-cd apps\app
-flutter create --platforms=windows --project-name local_media_downloader .
+```sh
 flutter pub get
-flutter devices
-flutter run -d windows
+flutter test
+flutter run -d linux
 ```
 
-For multiple targets, generate the runners you intend to build:
-
-```powershell
-flutter create --platforms=android,windows,linux,macos --project-name local_media_downloader .
-```
-
-Run `flutter create` from `apps/app`, not the repository root. Keep `lib/` and `pubspec.yaml`; Flutter creates the platform-specific runner folders. Platform runner files such as `windows/`, `linux/`, `macos/`, and `android/` should be committed once generated for the targets the project supports.
+Windows, macOS, and Android runners/native integrations are not checked in. Do not generate temporary runners in CI to represent those targets as supported; add and review the real project runner/plugin before adding platform build jobs.
 
 ### Enable desktop downloads (prototype)
 
@@ -66,7 +58,7 @@ flutter pub get
 flutter run -d linux # or macos, on the relevant host
 ```
 
-Some sites require a JavaScript runtime and the matching `yt-dlp-ejs` component; audio extraction and some merges require FFmpeg. Those runtime assets are not bundled or verified by this prototype. The worker only supports a limited set of operations and does not yet provide durable recovery or verified completion.
+Some sites require a JavaScript runtime and the matching `yt-dlp-ejs` component; audio extraction and merged formats require an explicitly configured FFmpeg executable. Those runtime assets are not bundled or verified by this prototype. The development worker performs only basic output-file validation/publication and has no durable recovery or FFprobe verification.
 
 ## Tests and checks
 
@@ -84,33 +76,22 @@ flutter analyze
 flutter build windows # on Windows with the required C++ toolchain
 ```
 
-CI runs Python worker tests and Flutter analysis/build checks. CI success is not a substitute for testing on physical Android devices or validating real media downloads.
+CI runs Python worker tests, Flutter analysis/widget tests, and builds a Linux x64 **UI-only preview** Debian package. That package does not contain a media engine and is not a downloader release. No Windows/macOS/Android artifact is built.
 
 ## Current limitations
 
-- The desktop app communicates with the Python worker; the worker package and optional FFmpeg/JS runtime are not bundled.
+- The Linux UI preview does not contain the Python worker/runtime. The development desktop client still relies on cwd/environment/PATH discovery; this is not a production engine integration.
 - Android currently has UI only. A Kotlin/Pigeon engine adapter, background-job integration, notifications, and MediaStore/SAF publishing are still required for downloads.
 - Queue and history are in memory only. No SQLite persistence, installer, update flow, signing, or notarization is included.
-- Pause/resume is not implemented by the desktop worker. A successful yt-dlp process exit is not independent file verification.
+- Pause/resume is unsupported. The desktop worker now requires a readable, non-empty regular file inside staging, publishes with a non-overwriting name, and the controller rechecks the published file; FFprobe/media-specific validation is not implemented and no real engine download has been run here.
 - Site support varies with yt-dlp, authentication, extractor changes, and source policy. No site is guaranteed.
 
 See [the technical specification](media-downloader-technical-spec.md) and [contribution guide](CONTRIBUTING.md) before making changes.
 
-## Publish the source to GitHub
+## Contributing and source control
 
-Create an empty repository on GitHub first; this workspace cannot publish or push to your account. Then, from the extracted repository root (the folder containing this README), initialize and push the local Git history:
-
-```sh
-git init -b main
-git add .
-git status --short
-git commit -m "Initial Harp scaffold"
-git remote add origin https://github.com/<YOUR-USERNAME>/<YOUR-REPO>.git
-git push -u origin main
-```
-
-Review `git status` before committing. Do not add signing keys, `.env` files, credentials, private URLs, generated build output, or personal logs. Commit platform runner folders (such as `apps/app/windows/`) for platforms you intend to support; this source archive omits generated runner folders, and CI generates them for its checks. Decide on a license before presenting the repository as open source.
+Use the repository's existing Git history and branch. Review `git status` before committing. Do not add signing keys, `.env` files, credentials, private URLs, generated build output, or personal logs. Native runners are checked in only when they represent reviewed Harp platform integration; CI must not generate throwaway runners as a substitute for source.
 
 ## License status
 
-**No project license has been selected yet.** Until one is added, GitHub's default copyright rules apply; do not assume the code is open source or reuse it. Exact engine/runtime redistribution obligations need a component-by-component legal review before release.
+**Project licensing is unresolved.** GPL-3.0-or-later is the intended license only if the rights-holder can license all Harp-owned code. The repository's contributor listing is not proof of copyright title; do not treat this checkout as having distribution clearance until ownership, imported/generated code, and contributor rights are confirmed. This also does not clear third-party terms or runtime binaries. Review [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and complete release-specific SBOM, notices, source/provenance, and legal review before distributing any artifact.
