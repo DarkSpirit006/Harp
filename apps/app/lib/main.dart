@@ -791,7 +791,7 @@ class _DownloadsPageState extends State<DownloadsPage> {
             ),
             const SizedBox(height: 16),
             if (tasks.isEmpty)
-              _EmptyQueue()
+              const _EmptyQueue()
             else
               ...tasks.map((task) => Padding(
                     padding: const EdgeInsets.only(bottom: 12),
