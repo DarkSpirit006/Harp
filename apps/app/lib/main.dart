@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'download_controller.dart';
 
@@ -105,7 +105,7 @@ class _AppShellState extends State<AppShell> {
   Widget build(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
     final isDesktop = width >= 980;
-    final destinations = const <_Destination>[
+    const destinations = <_Destination>[
       _Destination('Queue', Icons.layers_rounded),
       _Destination('History', Icons.history_rounded),
       _Destination('Settings', Icons.tune_rounded),
@@ -173,7 +173,7 @@ class _Sidebar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final destinations = const <_Destination>[
+    const destinations = <_Destination>[
       _Destination('Queue', Icons.layers_rounded),
       _Destination('History', Icons.history_rounded),
       _Destination('Settings', Icons.tune_rounded),
@@ -425,7 +425,7 @@ class _DownloadComposerState extends State<DownloadComposer> {
             );
             final options = _mode == 'audio'
                 ? DropdownButtonFormField<String>(
-                    value: _audioFormat,
+                    initialValue: _audioFormat,
                     decoration: const InputDecoration(labelText: 'Audio format', prefixIcon: Icon(Icons.graphic_eq_rounded)),
                     items: const [
                       DropdownMenuItem(value: 'mp3', child: Text('MP3')),

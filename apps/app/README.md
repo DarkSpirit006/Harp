@@ -4,7 +4,7 @@ Harp is the provisional product name; name and trademark clearance have not been
 
 ## Prerequisites
 
-- Flutter SDK with Dart 3.6+ (the pubspec currently requires Flutter 3.27+).
+- Flutter 3.50.3 for the CI baseline (the app requires Flutter 3.47+ for the standalone `material_ui` package).
 - Python 3.11+ for the desktop worker.
 - Optional yt-dlp installed in the Python environment selected for the worker. A supported JavaScript runtime / matching EJS package may be necessary for some sites; FFmpeg is required for audio extraction and some merge operations.
 
