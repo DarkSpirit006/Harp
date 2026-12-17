@@ -27,7 +27,7 @@ The Flutter app is a prototype UI, not evidence of feature parity with Seal or a
 
 ## Requirements
 
-- Flutter **3.50.3** with Dart **3.14.3** for the pinned CI baseline. The app package declares Dart 3.13+ to satisfy the standalone `material_ui` dependency.
+- Flutter **3.50.3** for the pinned CI baseline.
 - Python 3.11+ for desktop engine tasks.
 - Windows desktop development: Visual Studio 2022 with the **Desktop development with C++** workload and Windows SDK.
 - Linux desktop development: GTK 3 development libraries, CMake, Ninja, and a C++ toolchain.

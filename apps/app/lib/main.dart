@@ -106,7 +106,8 @@ class _AppShellState extends State<AppShell> {
     final width = MediaQuery.sizeOf(context).width;
     final isDesktop = width >= 980;
     const destinations = <_Destination>[
-      _Destination('Queue', Icons.layers_rounded),
+      _Destination('Home', Icons.home_rounded),
+      _Destination('Downloads', Icons.download_rounded),
       _Destination('History', Icons.history_rounded),
       _Destination('Settings', Icons.tune_rounded),
     ];
@@ -114,8 +115,9 @@ class _AppShellState extends State<AppShell> {
       animation: widget.controller,
       builder: (context, _) {
         final content = switch (selectedIndex) {
-          1 => HistoryPage(controller: widget.controller),
-          2 => SettingsPage(controller: widget.controller),
+          1 => DownloadsPage(controller: widget.controller),
+          2 => HistoryPage(controller: widget.controller),
+          3 => SettingsPage(controller: widget.controller),
           _ => QueuePage(controller: widget.controller),
         };
         return Scaffold(
@@ -174,7 +176,8 @@ class _Sidebar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     const destinations = <_Destination>[
-      _Destination('Queue', Icons.layers_rounded),
+      _Destination('Home', Icons.home_rounded),
+      _Destination('Downloads', Icons.download_rounded),
       _Destination('History', Icons.history_rounded),
       _Destination('Settings', Icons.tune_rounded),
     ];
@@ -295,7 +298,7 @@ class QueuePage extends StatelessWidget {
         child: ListView(
           padding: EdgeInsets.fromLTRB(width < 600 ? 18 : 36, 16, width < 600 ? 18 : 36, 40),
           children: [
-            Text('Your media, organized.', style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w800, letterSpacing: -0.8)),
+            Text('Your media, on your terms.', style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w800, letterSpacing: -0.8)),
             const SizedBox(height: 7),
             Text('Add a link, choose a destination, and keep the work on this device.', style: Theme.of(context).textTheme.bodyLarge?.copyWith(color: _muted)),
             const SizedBox(height: 24),
@@ -307,7 +310,7 @@ class QueuePage extends StatelessWidget {
             DownloadComposer(controller: controller),
             const SizedBox(height: 30),
             Row(children: [
-              Text('Download queue', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+              Text('Recent downloads', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
               const SizedBox(width: 10),
               _CountBadge(count: controller.tasks.where((t) => t.status != DownloadStatus.completed && t.status != DownloadStatus.failed && t.status != DownloadStatus.canceled).length),
               const Spacer(),
@@ -688,6 +691,118 @@ class _EngineCard extends StatelessWidget {
           Text('Desktop prototype · Python worker', style: theme.textTheme.labelSmall?.copyWith(color: _muted)),
         ],
       ]),
+    );
+  }
+}
+
+class DownloadsPage extends StatefulWidget {
+  const DownloadsPage({required this.controller, super.key});
+
+  final DownloadController controller;
+
+  @override
+  State<DownloadsPage> createState() => _DownloadsPageState();
+}
+
+class _DownloadsPageState extends State<DownloadsPage> {
+  final TextEditingController _searchController = TextEditingController();
+  String _filter = 'All';
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  bool _matchesFilter(DownloadTask task) {
+    switch (_filter) {
+      case 'Active':
+        return task.status == DownloadStatus.submitting ||
+            task.status == DownloadStatus.queued ||
+            task.status == DownloadStatus.extracting ||
+            task.status == DownloadStatus.downloading ||
+            task.status == DownloadStatus.processing;
+      case 'Completed':
+        return task.status == DownloadStatus.completed;
+      case 'Failed':
+        return task.status == DownloadStatus.failed;
+      case 'Canceled':
+        return task.status == DownloadStatus.canceled;
+      default:
+        return true;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final query = _searchController.text.trim().toLowerCase();
+    final tasks = widget.controller.tasks.where((task) {
+      final matchesQuery = query.isEmpty ||
+          task.displayTitle.toLowerCase().contains(query) ||
+          task.url.toLowerCase().contains(query);
+      return matchesQuery && _matchesFilter(task);
+    }).toList();
+
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 1120),
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(32, 24, 32, 40),
+          children: [
+            Text(
+              'All downloads',
+              style: theme.textTheme.headlineMedium?.copyWith(
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.8,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Search and manage your current download tasks.',
+              style: theme.textTheme.bodyLarge?.copyWith(color: _muted),
+            ),
+            const SizedBox(height: 22),
+            TextField(
+              controller: _searchController,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                hintText: 'Search downloads…',
+                prefixIcon: Icon(Icons.search_rounded),
+              ),
+            ),
+            const SizedBox(height: 14),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final value in ['All', 'Active', 'Completed', 'Failed', 'Canceled'])
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        label: Text(value),
+                        selected: _filter == value,
+                        onSelected: (_) => setState(() => _filter = value),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            if (tasks.isEmpty)
+              _EmptyQueue()
+            else
+              ...tasks.map((task) => Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: DownloadTaskCard(
+                      task: task,
+                      onCancel: () => widget.controller.cancel(task.id),
+                    ),
+                  )),
+          ],
+        ),
+      ),
     );
   }
 }

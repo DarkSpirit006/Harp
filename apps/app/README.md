@@ -6,7 +6,7 @@ The complete redesign direction is tracked in [issue #1](https://github.com/Dark
 
 ## Prerequisites
 
-- Flutter 3.50.3 / Dart 3.14.3 for the CI baseline (the app package requires Dart 3.13+ for the standalone `material_ui` dependency).
+- Flutter 3.50.3 for the CI baseline.
 - Python 3.11+ for the desktop worker.
 - Optional yt-dlp installed in the Python environment selected for the worker. A supported JavaScript runtime / matching EJS package may be necessary for some sites; FFmpeg is required for audio extraction and some merge operations.
 
