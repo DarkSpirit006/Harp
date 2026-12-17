@@ -1,0 +1,34 @@
+# Flutter / Dart
+.dart_tool/
+.pub/
+.packages
+build/
+coverage/
+.flutter-plugins
+.flutter-plugins-dependencies
+*.iml
+.idea/
+
+# Platform-local configuration and signing material
+**/local.properties
+**/key.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+
+# Python worker
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Editor / operating system
+.vscode/
+.DS_Store
+Thumbs.db

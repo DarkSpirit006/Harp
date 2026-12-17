@@ -1,0 +1,80 @@
+name: Flutter checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: Flutter ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+          - os: ubuntu-latest
+            platform: linux
+          - os: macos-latest
+            platform: macos
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+      - name: Install Linux desktop build dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
+      - name: Generate platform runner
+        working-directory: apps/app
+        run: flutter create --platforms=${{ matrix.platform }} --project-name local_media_downloader .
+      - name: Resolve packages
+        working-directory: apps/app
+        run: flutter pub get
+      - name: Analyze Dart code
+        working-directory: apps/app
+        run: flutter analyze
+      - name: Run widget tests
+        working-directory: apps/app
+        run: flutter test
+      - name: Build desktop app
+        working-directory: apps/app
+        run: flutter build ${{ matrix.platform }} --debug
+
+  android-ui:
+    name: Android UI build (engine adapter pending)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+      - name: Generate Android runner
+        working-directory: apps/app
+        run: flutter create --platforms=android --project-name local_media_downloader .
+      - name: Resolve packages
+        working-directory: apps/app
+        run: flutter pub get
+      - name: Analyze Dart code
+        working-directory: apps/app
+        run: flutter analyze
+      - name: Run widget tests
+        working-directory: apps/app
+        run: flutter test
+      - name: Build debug APK
+        working-directory: apps/app
+        run: flutter build apk --debug

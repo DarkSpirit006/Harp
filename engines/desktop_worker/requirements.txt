@@ -1,0 +1,2 @@
+# Pin the engine used by this research baseline. Re-audit before release.
+yt-dlp==2026.12.12
