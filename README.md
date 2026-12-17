@@ -6,7 +6,7 @@
 
 ## What is in this repository
 
-- `apps/app/` — responsive Flutter UI (queue, history, settings) and desktop worker client.
+- `apps/app/` — responsive Flutter UI (queue, history, settings), desktop worker client, and the supplied Harp seal-download icon asset.
 - `engines/desktop_worker/` — versioned JSON-lines Python worker with an optional yt-dlp adapter.
 - `media-downloader-technical-spec.md` — research baseline, architecture, risks, and roadmap.
 - `.github/workflows/` — Python worker tests and Flutter build checks.

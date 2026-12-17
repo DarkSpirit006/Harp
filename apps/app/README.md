@@ -1,6 +1,6 @@
 # Harp — Flutter application scaffold
 
-Harp is the provisional product name; name and trademark clearance have not been performed. This is the first Flutter UI slice for the local media downloader. It contains a responsive queue/history/settings shell and a desktop development client for the Python worker. The native Android plugin, durable SQLite repository, platform file picker, update flow, and release runners are not implemented yet.
+Harp is the provisional product name; name and trademark clearance have not been performed. This is the first Flutter UI slice for the local media downloader. It contains a responsive queue/history/settings shell, the supplied seal-download image as the in-app brand mark, and a desktop development client for the Python worker. The native Android plugin, durable SQLite repository, platform file picker, update flow, and release runners are not implemented yet.
 
 ## Prerequisites
 

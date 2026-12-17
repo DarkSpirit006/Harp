@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'download_controller.dart';
 
 const _accent = Color(0xFF8374F7);
-const _ink = Color(0xFF15141B);
 const _muted = Color(0xFF777581);
 
 void main() {
@@ -250,15 +249,15 @@ class _BrandMark extends StatelessWidget {
   const _BrandMark({required this.size});
   final double size;
   @override
-  Widget build(BuildContext context) => Container(
-    width: size,
-    height: size,
-    decoration: BoxDecoration(
-      borderRadius: BorderRadius.circular(size * 0.31),
-      gradient: const LinearGradient(colors: [Color(0xFF9B8CFF), Color(0xFF6555D9)], begin: Alignment.topLeft, end: Alignment.bottomRight),
-      boxShadow: [BoxShadow(color: _accent.withValues(alpha: 0.22), blurRadius: 14, offset: const Offset(0, 5))],
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(size * 0.24),
+    child: Image.asset(
+      'assets/harp_seal_icon.png',
+      width: size,
+      height: size,
+      fit: BoxFit.cover,
+      semanticLabel: 'Harp seal download icon',
     ),
-    child: Icon(Icons.arrow_downward_rounded, size: size * 0.58, color: Colors.white),
   );
 }
 
