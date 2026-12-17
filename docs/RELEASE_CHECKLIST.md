@@ -12,7 +12,7 @@ Harp is not release-ready. Use this checklist before publishing builds or claimi
 
 ## Application and platforms
 
-- [x] Check in the Flutter 3.50.3 Linux runner and CI packaging for a UI-only Debian preview; no platform downloader is supported by that package.
+- [x] Check in the Flutter 3.50.3 Linux runner; a legacy script can assemble an explicitly UI-only Debian preview, but CI no longer creates or uploads it and it is not a downloader.
 - [ ] Add reviewed platform runners and packaging for each platform only after its engine integration is implemented.
 - [ ] Add durable SQLite persistence and tested migrations.
 - [ ] Implement Android Kotlin engine adapter, background lifecycle, notifications, MediaStore/SAF publishing, and API/ABI tests.

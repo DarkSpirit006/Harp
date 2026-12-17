@@ -48,6 +48,9 @@ class RecordingWorker(Worker):
 
 class LocalEngineIntegrationTests(unittest.TestCase):
     def test_real_ytdlp_download_stages_verifies_and_publishes_local_fixture(self) -> None:
+        ffprobe_path = Worker._configured_tool("HARP_FFPROBE_PATH")
+        if ffprobe_path is None:
+            self.skipTest("requires an explicitly configured FFprobe executable")
         with tempfile.TemporaryDirectory() as fixture_dir, tempfile.TemporaryDirectory() as output_dir:
             source = Path(fixture_dir, "authorized.wav")
             with wave.open(str(source), "wb") as media:
@@ -104,7 +107,7 @@ class LocalEngineIntegrationTests(unittest.TestCase):
             self.assertEqual(sequences, sorted(set(sequences)))
             self.assertEqual(
                 [event.get("stage") for event in task_events if event["type"] == "stage"],
-                ["downloading", "processing", "verifying", "publishing"],
+                ["extracting", "downloading", "processing", "verifying", "publishing"],
             )
 
 

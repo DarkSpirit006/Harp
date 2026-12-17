@@ -88,6 +88,20 @@ void main() {
     }
   });
 
+  test('accepts repeated phase observations while advancing event order', () {
+    final extracting = DownloadStateMachine.apply(
+      initial,
+      event(sequence: 1, phase: DownloadPhase.extracting),
+    ).state;
+    final repeated = DownloadStateMachine.apply(
+      extracting,
+      event(sequence: 2, phase: DownloadPhase.extracting),
+    );
+    expect(repeated.accepted, isTrue);
+    expect(repeated.state.phase, DownloadPhase.extracting);
+    expect(repeated.state.lastSequence, 2);
+  });
+
   test('a full progress fraction is not a completion event', () {
     final extracting = DownloadStateMachine.apply(
       initial,

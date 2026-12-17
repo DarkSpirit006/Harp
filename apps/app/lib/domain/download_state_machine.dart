@@ -69,7 +69,8 @@ class DownloadStateMachine {
     switch (event.kind) {
       case DownloadEventKind.phaseChanged:
         final requested = event.phase;
-        if (requested == null || !_canTransition(current.phase, requested)) {
+        if (requested == null ||
+            (requested != current.phase && !_canTransition(current.phase, requested))) {
           return EventApplyResult.ignored(current, 'invalid phase transition');
         }
         nextPhase = requested;

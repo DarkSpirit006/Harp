@@ -10,12 +10,14 @@ from __future__ import annotations
 import concurrent.futures
 import datetime as dt
 import ipaddress
+import importlib.metadata
 import importlib.util
 import json
 import os
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -148,11 +150,12 @@ class Worker:
             yt_dlp_installed = False
         return {
             "extractInfo": yt_dlp_installed,
-            "download": yt_dlp_installed,
+            "download": yt_dlp_installed and self._configured_tool("HARP_FFPROBE_PATH") is not None,
             "formatInspection": yt_dlp_installed,
             "formatSelection": yt_dlp_installed,
             "javascriptRuntime": self._configured_tool("HARP_DENO_PATH") is not None,
-            # This development worker has no pinned private FFmpeg bundle.
+            "mediaVerification": self._configured_tool("HARP_FFPROBE_PATH") is not None,
+            # The development worker has no pinned private FFmpeg bundle.
             "audioExtraction": yt_dlp_installed and self._configured_tool("HARP_FFMPEG_PATH") is not None,
             "subtitles": False,
             "playlists": False,
@@ -176,6 +179,29 @@ class Worker:
                   engine={"name": "desktop-python-worker", "workerProtocol": PROTOCOL_VERSION,
                           "ytDlpVersion": version, "ytDlpInstalled": installed})
 
+    @staticmethod
+    def _tool_version(environment_name: str) -> str | None:
+        executable = Worker._configured_tool(environment_name)
+        if executable is None:
+            return None
+        try:
+            result = subprocess.run(
+                [executable, "--version"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=5,
+                check=False,
+                env={"PATH": str(Path(executable).parent), "LANG": "C"},
+            )
+            if result.returncode != 0:
+                return "version check failed"
+            first_line = result.stdout.splitlines()[0] if result.stdout.splitlines() else "version unavailable"
+            return Worker._safe_text(first_line, 160)
+        except (OSError, subprocess.SubprocessError, UnicodeError):
+            return "version check failed"
+
     def _diagnostics(self, request_id: str) -> None:
         try:
             import yt_dlp  # type: ignore[import-not-found]
@@ -183,12 +209,20 @@ class Worker:
             version = getattr(yt_dlp.version, "__version__", "unknown")
         except ImportError:
             installed, version = False, None
+        try:
+            ejs_version = importlib.metadata.version("yt-dlp-ejs")
+        except importlib.metadata.PackageNotFoundError:
+            ejs_version = None
         self.emit("diagnostics_result", request_id, diagnostics={
             "pythonVersion": sys.version.split()[0],
             "platform": sys.platform,
             "ytDlpInstalled": installed,
             "ytDlpVersion": version,
-            "javascriptRuntimeConfigured": self._configured_tool("HARP_DENO_PATH") is not None,
+            "ytDlpEjsVersion": ejs_version,
+            "javascriptRuntimeVersion": self._tool_version("HARP_DENO_PATH"),
+            "ffmpegVersion": self._tool_version("HARP_FFMPEG_PATH"),
+            "ffprobeVersion": self._tool_version("HARP_FFPROBE_PATH"),
+            "mediaVerification": self._configured_tool("HARP_FFPROBE_PATH") is not None,
             "ffmpegConfigured": self._configured_tool("HARP_FFMPEG_PATH") is not None,
             "ffprobeConfigured": self._configured_tool("HARP_FFPROBE_PATH") is not None,
             "activeTasks": self._active_count(),
@@ -245,8 +279,8 @@ class Worker:
                 continue
         raise OutputVerificationError("engine did not identify a verified output file")
 
-    @staticmethod
-    def _verify_output_file(file_path: Path, allowed_root: Path) -> int:
+    @classmethod
+    def _verify_output_file(cls, file_path: Path, allowed_root: Path) -> int:
         try:
             if file_path.is_symlink():
                 raise OutputVerificationError("output must not be a symbolic link")
@@ -260,11 +294,42 @@ class Worker:
             with resolved_file.open("rb") as stream:
                 if not stream.read(1):
                     raise OutputVerificationError("output is unreadable or empty")
+            cls._probe_media_file(resolved_file)
             return metadata.st_size
         except OutputVerificationError:
             raise
         except (OSError, RuntimeError) as exc:
             raise OutputVerificationError("output file could not be verified") from exc
+
+    @staticmethod
+    def _probe_media_file(file_path: Path) -> None:
+        ffprobe_path = Worker._configured_tool("HARP_FFPROBE_PATH")
+        if ffprobe_path is None:
+            return
+        try:
+            completed = subprocess.run(
+                [ffprobe_path, "-v", "error", "-show_entries", "stream=codec_type", "-of", "json",
+                 str(file_path)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=20,
+                check=False,
+                env={"PATH": str(Path(ffprobe_path).parent), "LANG": "C"},
+            )
+            if completed.returncode != 0:
+                raise OutputVerificationError("media probe rejected the output")
+            result = json.loads(completed.stdout)
+            streams = result.get("streams") if isinstance(result, dict) else None
+            if not isinstance(streams, list) or not any(
+                    isinstance(stream, dict) and stream.get("codec_type") in {"audio", "video"}
+                    for stream in streams):
+                raise OutputVerificationError("media probe found no audio or video stream")
+        except OutputVerificationError:
+            raise
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError, UnicodeError) as exc:
+            raise OutputVerificationError("media probe could not verify the output") from exc
 
     @staticmethod
     def _safe_output_name(value: str) -> str:
@@ -399,6 +464,9 @@ class Worker:
         if audio_format not in AUDIO_FORMATS:
             raise RequestError("audioFormat must be one of mp3, m4a, opus, flac, wav")
         ffmpeg_path = Worker._configured_tool("HARP_FFMPEG_PATH")
+        ffprobe_path = Worker._configured_tool("HARP_FFPROBE_PATH")
+        if operation == "download" and ffprobe_path is None:
+            raise RequestError("Downloads are unavailable without an explicitly configured FFprobe verifier")
         if operation == "download" and mode == "audio" and ffmpeg_path is None:
             raise RequestError("Audio extraction is unavailable without an explicitly configured FFmpeg executable")
         if operation == "download" and selector is not None and "+" in selector and ffmpeg_path is None:
@@ -484,7 +552,7 @@ class Worker:
         else:
             default_format = "bestvideo*+bestaudio/best" if options.get("ffmpegPath") else "best"
             ydl_options["format"] = options["formatId"] or default_format
-        self._task_event(task_id, "stage", stage="extracting" if operation == "extract" else "downloading")
+        self._task_event(task_id, "stage", stage="extracting")
         try:
             with yt_dlp.YoutubeDL(ydl_options) as downloader:
                 extracted = downloader.extract_info(url, download=False)
@@ -493,6 +561,7 @@ class Worker:
                     result = extracted
                 else:
                     # Resolve and reject playlists before starting any media transfers.
+                    self._task_event(task_id, "stage", stage="downloading")
                     result = downloader.process_ie_result(extracted, download=True)
                 if cancel_event.is_set():
                     self._task_event(task_id, "canceled")

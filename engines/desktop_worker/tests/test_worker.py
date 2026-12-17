@@ -65,9 +65,19 @@ class ValidationTests(unittest.TestCase):
             executable.write_text("test", encoding="utf-8")
             executable.chmod(0o755)
             request = {"mode": "audio", "outputDirectory": folder}
-            with patch.dict(os.environ, {"HARP_FFMPEG_PATH": str(executable)}):
+            with patch.dict(os.environ, {
+                "HARP_FFMPEG_PATH": str(executable),
+                "HARP_FFPROBE_PATH": str(executable),
+            }):
                 options = Worker._validate_task_options(request, "download")
             self.assertEqual(options["ffmpegPath"], str(executable.resolve()))
+
+    def test_download_requires_an_explicit_ffprobe_verifier(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            request = {"mode": "video", "outputDirectory": folder}
+            with patch.dict(os.environ, {"HARP_FFPROBE_PATH": ""}):
+                with self.assertRaisesRegex(RequestError, "FFprobe verifier"):
+                    Worker._validate_task_options(request, "download")
 
     def test_tool_paths_are_not_discovered_from_path(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -160,7 +170,11 @@ class AdapterTests(unittest.TestCase):
         options = {"operation": operation, "mode": mode, "outputDirectory": temporary.name,
                    "taskId": "task-1", "attemptId": "attempt-1",
                    "formatId": "22", "audioFormat": "mp3", "ffmpegPath": str(fake_ffmpeg)}
-        with patch.dict(sys.modules, {"yt_dlp": fake_module}):
+        # This adapter unit test isolates staging/publication; protocol and real-binary
+        # media verification are covered by separate tests.
+        with patch.dict(sys.modules, {"yt_dlp": fake_module}), patch.dict(
+            os.environ, {"HARP_FFPROBE_PATH": ""}
+        ):
             worker._run_task("task-1", "https://example.org/watch", options)
         worker.close()
         return worker, calls, temporary, process_calls
@@ -244,6 +258,21 @@ class OutputVerificationTests(unittest.TestCase):
             with self.assertRaises(OutputVerificationError):
                 Worker._verify_output_file(root / "missing.mp4", root)
 
+    def test_ffprobe_must_report_an_audio_or_video_stream_when_configured(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            output = root / "fixture.bin"
+            output.write_bytes(b"fixture")
+            probe = root / "ffprobe"
+            probe.write_text("#!/bin/sh\nprintf '%s' '{\"streams\":[{\"codec_type\":\"audio\"}]}'\n", encoding="utf-8")
+            probe.chmod(0o755)
+            with patch.dict(os.environ, {"HARP_FFPROBE_PATH": str(probe)}):
+                self.assertEqual(Worker._verify_output_file(output, root), 7)
+                probe.write_text("#!/bin/sh\nprintf '%s' '{\"streams\":[]}'\n", encoding="utf-8")
+                probe.chmod(0o755)
+                with self.assertRaises(OutputVerificationError):
+                    Worker._verify_output_file(output, root)
+
     def test_publisher_chooses_a_non_overwriting_collision_name(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -270,6 +299,7 @@ class ProtocolTests(unittest.TestCase):
         ]
         payload = "".join(json.dumps(item) + "\n" for item in messages)
         env = os.environ.copy()
+        env.pop("HARP_FFPROBE_PATH", None)
         process = subprocess.run(
             [sys.executable, str(WORKER_DIR / "worker.py")],
             input=payload,
@@ -287,6 +317,8 @@ class ProtocolTests(unittest.TestCase):
         self.assertTrue(events[0]["engineSessionId"])
         self.assertIn("capabilities", events[0])
         self.assertFalse(events[0]["capabilities"]["audioExtraction"])
+        self.assertFalse(events[0]["capabilities"]["mediaVerification"])
+        self.assertFalse(events[0]["capabilities"]["download"])
         self.assertTrue(events[1]["shuttingDown"])
 
     def test_rejects_protocol_version_mismatch(self) -> None:

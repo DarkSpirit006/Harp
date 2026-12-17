@@ -30,9 +30,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Install exact yt-dlp and matching EJS pins
-        run: python -m pip install -r engines/desktop_worker/requirements.txt
-      - name: Run deterministic local HTTP fixture integration
+      - name: Install test-only FFprobe
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Install hash-locked yt-dlp and matching EJS pins
+        run: python -m pip install --require-hashes -r engines/desktop_worker/requirements-linux-x64.lock
+      - name: Run deterministic local HTTP fixture integration with explicit FFprobe
         env:
           PYTHONPATH: engines/desktop_worker
+          HARP_FFPROBE_PATH: /usr/bin/ffprobe
         run: python -m unittest discover -s engines/desktop_worker/tests -p 'test_worker_integration.py' -v

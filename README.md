@@ -2,7 +2,7 @@
 
 **Harp** is the provisional name for a local-first media downloader. Name and trademark clearance have not been performed; the name may change before release.
 
-> **Early prototype — not a finished downloader.** The repository contains a Flutter UI shell, a checked-in Linux runner, and a Python desktop-worker foundation. No private engine bundle, durable queue/history, Android engine, or release-ready package is included. CI can produce an explicitly UI-only Linux preview package; it is not a supported downloader. Windows/macOS/Android runners and real-source end-to-end tests remain unimplemented. Use only media you are authorized to access and download.
+> **Early prototype — not a finished downloader.** The repository contains a Flutter UI shell, a checked-in Linux runner, and a Python desktop-worker foundation. No private engine bundle, durable queue/history, Android engine, or release-ready package is included. CI is intended to validate Flutter/Linux builds only; it does not publish artifacts. No platform is currently a supported downloader. Windows/macOS/Android runners and public-source end-to-end tests remain unimplemented. Use only media you are authorized to access and download.
 
 ## What is in this repository
 
@@ -34,31 +34,24 @@ flutter run -d linux
 
 Windows, macOS, and Android runners/native integrations are not checked in. Do not generate temporary runners in CI to represent those targets as supported; add and review the real project runner/plugin before adding platform build jobs.
 
-### Enable desktop downloads (prototype)
+### Explicit development worker override
 
-The worker is started by the Flutter app. It needs the pinned Python dependency and `MEDIA_WORKER_PYTHON` set in the same terminal session used to run Flutter. From the repository root in PowerShell:
-
-```powershell
-py -3.11 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r .\engines\desktop_worker\requirements.txt
-$env:MEDIA_WORKER_PYTHON = (Resolve-Path .\.venv\Scripts\python.exe).Path
-cd .\apps\app
-flutter pub get
-flutter run -d windows
-```
-
-For macOS/Linux, from the repository root:
+The repository does **not** contain a private Linux engine runtime yet, so normal release builds refuse to select ambient Python or tools. A non-release development build can opt into a conspicuous override with `--dart-define=HARP_DEVELOPER_ENGINE=true`. This is for local debugging only, not a supported downloader build. On Linux, from the repository root:
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r engines/desktop_worker/requirements.txt
 export MEDIA_WORKER_PYTHON="$PWD/.venv/bin/python"
+export MEDIA_WORKER_SCRIPT="$PWD/engines/desktop_worker/worker.py"
+# Set explicit paths only when the tools have been separately reviewed:
+export HARP_DENO_PATH="/absolute/path/to/deno"
+export HARP_FFMPEG_PATH="/absolute/path/to/ffmpeg"
+export HARP_FFPROBE_PATH="/absolute/path/to/ffprobe"
 cd apps/app
-flutter pub get
-flutter run -d linux # or macos, on the relevant host
+flutter run -d linux --dart-define=HARP_DEVELOPER_ENGINE=true
 ```
 
-Some sites require a JavaScript runtime and the matching `yt-dlp-ejs` component; audio extraction and merged formats require an explicitly configured FFmpeg executable. Those runtime assets are not bundled or verified by this prototype. The development worker performs only basic output-file validation/publication and has no durable recovery or FFprobe verification.
+An explicit FFprobe is required before the development UI enables downloads; without it, analysis may work but enqueue stays disabled. Audio and stream merging are not offered by the UI. It reviews only discovered, DRM-free, single-file video formats. The destination is currently a manually entered absolute path (there is no folder-picker UI). No runtime is bundled, no clean-machine app run has been verified, and in-memory queue/history clear when the app closes.
 
 ## Tests and checks
 
@@ -76,14 +69,14 @@ flutter analyze
 flutter build windows # on Windows with the required C++ toolchain
 ```
 
-CI runs Python worker tests, Flutter analysis/widget tests, and builds a Linux x64 **UI-only preview** Debian package. That package does not contain a media engine and is not a downloader release. No Windows/macOS/Android artifact is built.
+CI runs Python worker tests and Flutter analysis/widget tests, then attempts a Linux x64 Flutter UI build for validation only. It does not upload packages or build a downloader artifact. No Windows/macOS/Android artifact is built.
 
 ## Current limitations
 
-- The Linux UI preview does not contain the Python worker/runtime. The development desktop client still relies on cwd/environment/PATH discovery; this is not a production engine integration.
+- The Linux Flutter bundle has no engine runtime. Release mode resolves only the private `data/engine/linux-x64` layout and fails closed if it is missing; it never falls back to global Python or tools. A developer-only override requires the explicit compile-time flag and absolute interpreter/script paths.
 - Android currently has UI only. A Kotlin/Pigeon engine adapter, background-job integration, notifications, and MediaStore/SAF publishing are still required for downloads.
 - Queue and history are in memory only. No SQLite persistence, installer, update flow, signing, or notarization is included.
-- Pause/resume is unsupported. The desktop worker now requires a readable, non-empty regular file inside staging, publishes with a non-overwriting name, and the controller rechecks the published file; FFprobe/media-specific validation is not implemented and no real engine download has been run here.
+- Pause/resume is unsupported. The worker requires explicit FFprobe for protocol downloads, validates that an audio/video stream exists, publishes a non-overwriting file, and the controller rechecks the published file. No private FFprobe bundle or real app download has been verified here.
 - Site support varies with yt-dlp, authentication, extractor changes, and source policy. No site is guaranteed.
 
 See [the technical specification](media-downloader-technical-spec.md) and [contribution guide](CONTRIBUTING.md) before making changes.

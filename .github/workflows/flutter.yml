@@ -1,4 +1,4 @@
-name: Flutter checks and Linux UI preview
+name: Flutter checks and Linux x64 build validation
 
 on:
   push:
@@ -20,17 +20,24 @@ jobs:
           channel: stable
           cache: true
       - name: Resolve packages
+        id: resolve
         working-directory: apps/app
         run: flutter pub get
+      - name: Check Dart formatting
+        if: always() && steps.resolve.outcome == 'success'
+        working-directory: apps/app
+        run: dart format --output=none --set-exit-if-changed lib test
       - name: Analyze Dart code
+        if: always() && steps.resolve.outcome == 'success'
         working-directory: apps/app
         run: flutter analyze
       - name: Run Flutter tests
+        if: always() && steps.resolve.outcome == 'success'
         working-directory: apps/app
         run: flutter test
 
-  linux-ui-preview:
-    name: Linux x64 UI-only preview package
+  linux-runner-build:
+    name: Linux x64 Flutter UI build validation (not a downloader)
     needs: flutter-tests
     runs-on: ubuntu-22.04
     steps:
@@ -43,7 +50,7 @@ jobs:
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev dpkg-dev
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
       - name: Resolve packages
         working-directory: apps/app
         run: flutter pub get
@@ -58,18 +65,3 @@ jobs:
             echo 'A direct shared-library dependency was not resolved on Ubuntu 22.04.' >&2
             exit 1
           fi
-      - name: Assemble explicitly UI-only Debian package
-        run: packaging/linux/build-ui-preview-deb.sh apps/app/build/linux/x64/release/bundle artifacts
-      - name: Inspect package and produce checksum
-        run: |
-          dpkg-deb --info artifacts/harp-ui-preview_0.1.0_amd64.deb
-          dpkg-deb --contents artifacts/harp-ui-preview_0.1.0_amd64.deb
-          sha256sum artifacts/harp-ui-preview_0.1.0_amd64.deb > artifacts/SHA256SUMS
-      - uses: actions/upload-artifact@v4
-        with:
-          name: harp-linux-x64-ui-preview-ubuntu-22.04
-          path: |
-            artifacts/harp-ui-preview_0.1.0_amd64.deb
-            artifacts/SHA256SUMS
-          if-no-files-found: error
-          retention-days: 14

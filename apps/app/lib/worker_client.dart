@@ -1,12 +1,25 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 
-const int workerProtocolVersion = 1;
+import 'package:flutter/foundation.dart';
 
-/// Desktop development adapter for the Python JSON-lines worker.
-/// Android requires a Kotlin/Pigeon adapter; Process.start is not used there.
-class DesktopWorkerClient {
+const int workerProtocolVersion = 1;
+const bool _developerEngineEnabled = bool.fromEnvironment('HARP_DEVELOPER_ENGINE');
+
+abstract interface class DesktopWorkerTransport {
+  Stream<Map<String, dynamic>> get events;
+  String? get engineSessionId;
+  Future<int> get exitCode;
+  Future<Map<String, dynamic>> waitForHandshake({Duration timeout = const Duration(seconds: 5)});
+  void send(Map<String, dynamic> request);
+  Future<void> close();
+}
+
+/// Linux adapter for the private Python JSON-lines worker. A developer override
+/// is available only when explicitly enabled at compile time in non-release mode.
+class DesktopWorkerClient implements DesktopWorkerTransport {
   DesktopWorkerClient._(this._process);
 
   final Process _process;
@@ -22,16 +35,102 @@ class DesktopWorkerClient {
   Future<int> get exitCode => _exitCode;
 
   static Future<DesktopWorkerClient> start() async {
-    if (Platform.isAndroid || Platform.isIOS) {
-      throw UnsupportedError('The native mobile engine adapter is not implemented yet.');
+    if (!Platform.isLinux) {
+      throw UnsupportedError('The private downloader engine is currently built only for Linux x64.');
     }
-    final script = _findWorkerScript();
-    final python = Platform.environment['MEDIA_WORKER_PYTHON'] ??
-        (Platform.isWindows ? 'python' : 'python3');
+    if (Abi.current() != Abi.linuxX64) {
+      throw UnsupportedError('The private downloader engine requires Linux x64.');
+    }
+    if (!kReleaseMode && _developerEngineEnabled) {
+      return _startDeveloperEngine();
+    }
+    return _startPackagedLinuxEngine();
+  }
+
+  static Future<DesktopWorkerClient> _startPackagedLinuxEngine() async {
+    final executable = File(Platform.resolvedExecutable).absolute;
+    final bundle = executable.parent;
+    final runtime = Directory('${bundle.path}/data/engine/linux-x64');
+    final pythonRoot = Directory('${runtime.path}/python/install');
+    final python = File('${pythonRoot.path}/bin/python3.11');
+    final script = File('${runtime.path}/worker.py');
+    final deno = File('${runtime.path}/bin/deno');
+    final ffmpeg = File('${runtime.path}/bin/ffmpeg');
+    final ffprobe = File('${runtime.path}/bin/ffprobe');
+    final manifest = File('${runtime.path}/engine-manifest.json');
+    for (final required in <File>[python, script, deno, ffmpeg, ffprobe, manifest]) {
+      if (!required.existsSync()) {
+        throw StateError('Bundled Linux engine runtime is incomplete: ${required.uri.pathSegments.last} is missing.');
+      }
+    }
+    for (final executableFile in <File>[python, deno, ffmpeg, ffprobe]) {
+      if (!await _isExecutable(executableFile)) {
+        throw StateError('Bundled Linux engine runtime has a non-executable component: ${executableFile.uri.pathSegments.last}.');
+      }
+    }
+    final dataHome = Platform.environment['XDG_DATA_HOME'] ??
+        '${Platform.environment['HOME'] ?? Directory.systemTemp.path}/.local/share';
+    final appHome = Directory('$dataHome/harp');
+    await appHome.create(recursive: true);
+    final environment = <String, String>{
+      'PATH': '${runtime.path}/bin',
+      'HOME': appHome.path,
+      'LANG': Platform.environment['LANG'] ?? 'C.UTF-8',
+      'PYTHONHOME': pythonRoot.path,
+      'PYTHONPATH': '${pythonRoot.path}/lib/python3.11/site-packages',
+      'PYTHONNOUSERSITE': '1',
+      'HARP_DENO_PATH': deno.path,
+      'HARP_FFMPEG_PATH': ffmpeg.path,
+      'HARP_FFPROBE_PATH': ffprobe.path,
+    };
+    return _launch(python.path, script.path, runtime.path, environment);
+  }
+
+  static Future<bool> _isExecutable(File file) async {
+    try {
+      final stat = await file.stat();
+      return stat.type == FileSystemEntityType.file && (stat.mode & 0x49) != 0;
+    } on FileSystemException {
+      return false;
+    }
+  }
+
+  static Future<DesktopWorkerClient> _startDeveloperEngine() async {
+    final python = Platform.environment['MEDIA_WORKER_PYTHON'];
+    final script = Platform.environment['MEDIA_WORKER_SCRIPT'];
+    if (python == null || script == null || !python.startsWith('/') || !script.startsWith('/')) {
+      throw StateError(
+        'Developer engine override requires absolute MEDIA_WORKER_PYTHON and MEDIA_WORKER_SCRIPT paths.',
+      );
+    }
+    if (!File(python).existsSync() || !File(script).existsSync()) {
+      throw StateError('Developer engine override points to a missing interpreter or worker script.');
+    }
+    final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
+    final environment = <String, String>{
+      'PATH': '${File(python).parent.path}:/usr/bin:/bin',
+      'HOME': home,
+      'LANG': Platform.environment['LANG'] ?? 'C.UTF-8',
+      'PYTHONNOUSERSITE': '1',
+      'HARP_DENO_PATH': Platform.environment['HARP_DENO_PATH'] ?? '',
+      'HARP_FFMPEG_PATH': Platform.environment['HARP_FFMPEG_PATH'] ?? '',
+      'HARP_FFPROBE_PATH': Platform.environment['HARP_FFPROBE_PATH'] ?? '',
+    };
+    return _launch(python, script, File(script).parent.path, environment);
+  }
+
+  static Future<DesktopWorkerClient> _launch(
+    String python,
+    String script,
+    String workingDirectory,
+    Map<String, String> environment,
+  ) async {
     final process = await Process.start(
       python,
       <String>[script],
-      workingDirectory: Directory.current.path,
+      workingDirectory: workingDirectory,
+      environment: environment,
+      includeParentEnvironment: false,
       runInShell: false,
       mode: ProcessStartMode.normal,
     );
@@ -44,24 +143,6 @@ class DesktopWorkerClient {
       'command': 'hello',
     });
     return client;
-  }
-
-  static String _findWorkerScript() {
-    final configured = Platform.environment['MEDIA_WORKER_SCRIPT'];
-    if (configured != null && File(configured).existsSync()) {
-      return File(configured).absolute.path;
-    }
-    final cwd = Directory.current.absolute;
-    final candidates = <String>[
-      '${cwd.path}${Platform.pathSeparator}engines${Platform.pathSeparator}desktop_worker${Platform.pathSeparator}worker.py',
-      '${cwd.parent.parent.path}${Platform.pathSeparator}engines${Platform.pathSeparator}desktop_worker${Platform.pathSeparator}worker.py',
-    ];
-    for (final candidate in candidates) {
-      if (File(candidate).existsSync()) return candidate;
-    }
-    throw StateError(
-      'Could not locate engines/desktop_worker/worker.py. Set MEDIA_WORKER_SCRIPT to its absolute path.',
-    );
   }
 
   void _listen() {

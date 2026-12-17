@@ -68,6 +68,7 @@ class MediaFormat {
     this.height,
     this.frameRate,
     this.language,
+    this.hasDrm = false,
     this.size = const SizeEstimate(bytes: null, confidence: SizeConfidence.unknown),
   });
 
@@ -80,6 +81,7 @@ class MediaFormat {
   final int? height;
   final double? frameRate;
   final String? language;
+  final bool hasDrm;
   final SizeEstimate size;
 
   bool get audioOnly => videoCodec == null || videoCodec == 'none';

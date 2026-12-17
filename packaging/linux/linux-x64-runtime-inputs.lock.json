@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 1,
+  "status": "candidate-input-lock-not-a-built-or-cleared-runtime",
+  "target": {
+    "os": "linux",
+    "architecture": "x86_64",
+    "distributionBaseline": null,
+    "baselineStatus": "unverified; inspect every ELF dependency before selecting a minimum glibc/system-library baseline"
+  },
+  "components": {
+    "python": {
+      "distribution": "python-build-standalone",
+      "version": "3.11.18",
+      "release": "20261215",
+      "asset": "cpython-3.11.18+20261215-x86_64-unknown-linux-gnu-install_only.tar.gz",
+      "source": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.11.18%2B20261215-x86_64-unknown-linux-gnu-install_only.tar.gz",
+      "sha256FromGitHubReleaseApi": "ef9f5f57239a37e2b2cb0d8b46224e0d42726a6cf052eb66031674138bc35388",
+      "license": "audit-required-from-this-exact-archive-PYTHON.json",
+      "downloadedAndInspected": false
+    },
+    "ytDlp": {
+      "version": "2026.12.12",
+      "sourceRevision": "86991dfea6bcfd83eb25c29579026f60460aed13",
+      "source": "https://files.pythonhosted.org/packages/c8/b0/648ddb4e9c0a03af66f85e363f8034def1ca281c48e73118238e00676299/yt_dlp-2026.12.12-py3-none-any.whl",
+      "sha256": "76b13e5485f34841bf10807be1103bb9d8e0551c0aef9aedbfd0e8eb69d9d974",
+      "licenseExpressionFromPyPI": "Unlicense"
+    },
+    "ytDlpEjs": {
+      "version": "0.9.0",
+      "compatibilitySource": "https://github.com/yt-dlp/yt-dlp/blob/86991dfea6bcfd83eb25c29579026f60460aed13/pyproject.toml",
+      "source": "https://files.pythonhosted.org/packages/96/5b/283da7401a1450e3da44781dc95c6877ffb66769094e4cccf2a3f5443a66/yt_dlp_ejs-0.9.0-py3-none-any.whl",
+      "sha256": "26645e3c6ef8cf9fe1ecd99fbbc56c4e2571ee00d0e405bf042b8ceeed55659b",
+      "licenseExpressionFromPyPI": "Unlicense AND MIT AND ISC"
+    },
+    "deno": {
+      "version": "2.9.8",
+      "source": "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip",
+      "sha256FromGitHubReleaseApi": "e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609",
+      "license": "MIT",
+      "downloadedAndInspected": false
+    },
+    "ffmpegAndFfprobe": {
+      "version": "n9.0.3",
+      "sourceRevision": "76c070aa057b590b75343e848f8b98b03c496572",
+      "source": "https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/76c070aa057b590b75343e848f8b98b03c496572",
+      "licensePolicy": "FFmpeg reports LGPL-2.1-or-later for this locally tested build with GPL/nonfree/version3 disabled; this is not a distribution clearance decision",
+      "sourceArchiveSha256": "65f6c555fca9cb5276e0d6775272b98678959786769d7cd1b151709d14aa685f",
+      "configureFlagsValidatedOnLocalBuild": [
+        "--disable-autodetect",
+        "--disable-gpl",
+        "--disable-nonfree",
+        "--disable-version3",
+        "--disable-x86asm",
+        "--disable-debug",
+        "--disable-network",
+        "--enable-static",
+        "--disable-shared",
+        "--enable-ffmpeg",
+        "--enable-ffprobe"
+      ],
+      "localTestBuild": {
+        "built": true,
+        "buildHost": "Debian 12 x86_64; GCC 12.2.0; glibc 2.36",
+        "ffmpegSha256": "3bf2cd176ff0674a1522345157500ed749dcb24179e3407b4c141936b06da51b",
+        "ffprobeSha256": "c17b8fb06d0cb9135d604f63bdcdc25b313b71526533d6f89863bb32761d8eec",
+        "lddDependencies": ["libc.so.6", "libm.so.6", "ld-linux-x86-64.so.2"],
+        "highestObservedGlibcSymbol": "GLIBC_2.35",
+        "validation": ["ffmpeg -version", "ffmpeg -L", "ffmpeg -buildconf", "ffprobe -version", "ldd", "readelf --version-info"],
+        "localYtDlpGeneratedWavIntegration": "passed with absolute HARP_FFPROBE_PATH",
+        "packageIncludesBinary": false,
+        "distributionCleared": false
+      }
+    }
+  },
+  "privateRuntimeLayout": "apps/app/build/linux/x64/release/bundle/data/engine/linux-x64/",
+  "runtimeArtifactManifest": "engine-manifest.json",
+  "requiredValidationCommands": [
+    "sha256sum --check runtime-inputs.sha256",
+    "python3 -m py_compile engines/desktop_worker/worker.py",
+    "python3 -m unittest discover -s engines/desktop_worker/tests -v",
+    "dart format --output=none --set-exit-if-changed apps/app/lib apps/app/test",
+    "flutter analyze",
+    "flutter test",
+    "flutter build linux --release",
+    "ldd each packaged ELF executable and reject every not-found dependency",
+    "readelf --version-info each ELF; derive and document the actual minimum glibc baseline",
+    "verify each payload executable version, SHA-256, and execute permission from engine-manifest.json",
+    "run packaged-engine local authorized fixture with PATH excluding Python, yt-dlp, Deno, FFmpeg and FFprobe"
+  ],
+  "distributionCleared": false
+}
