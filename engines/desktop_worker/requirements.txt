@@ -1,2 +1,4 @@
-# Pin the engine used by this research baseline. Re-audit before release.
+# Development Python engine pins; this is not a bundled/release runtime.
+# Keep yt-dlp-ejs exactly aligned with yt-dlp's tagged pyproject metadata.
 yt-dlp==2026.12.12
+yt-dlp-ejs==0.9.0

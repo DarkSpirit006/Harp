@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Harp (UI Preview)
+Comment=Media downloader interface preview; engine unavailable
+Exec=/opt/harp-ui-preview/local_media_downloader
+Terminal=false
+Categories=AudioVideo;Video;Utility;
+StartupNotify=true

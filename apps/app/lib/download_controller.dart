@@ -4,21 +4,33 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import 'domain/download_state_machine.dart';
+import 'domain/engine_contract.dart';
 import 'worker_client.dart';
 
-enum DownloadStatus { submitting, queued, extracting, downloading, processing, completed, failed, canceled }
+enum DownloadStatus { submitting, queued, extracting, downloading, processing, verifying, publishing, completed, failed, canceled }
 
 class DownloadTask {
   DownloadTask({
     required this.id,
+    required this.attemptId,
     required this.url,
     required this.outputDirectory,
     required this.mode,
+    required this.engineSessionId,
     this.formatId,
     this.audioFormat = 'mp3',
-  });
+  }) : domainState = DownloadState(
+          taskId: id,
+          attemptId: attemptId,
+          engineSessionId: engineSessionId,
+        );
 
   final String id;
+  final String attemptId;
+  final String engineSessionId;
+  DownloadState domainState;
+  int lastSequence = 0;
   final String url;
   final String outputDirectory;
   final String mode;
@@ -35,6 +47,7 @@ class DownloadTask {
   String? stage;
 
   String get displayTitle => title ?? _hostLabel(url);
+  String get displaySource => _hostLabel(url);
 
   static String _hostLabel(String value) {
     try {
@@ -46,15 +59,30 @@ class DownloadTask {
 }
 
 class DownloadController extends ChangeNotifier {
-  DesktopWorkerClient? _worker;
+  DownloadController({Future<DesktopWorkerTransport> Function()? workerStarter})
+      : _workerStarter = workerStarter ?? DesktopWorkerClient.start;
+
+  final Future<DesktopWorkerTransport> Function() _workerStarter;
+  DesktopWorkerTransport? _worker;
   StreamSubscription<Map<String, dynamic>>? _eventSubscription;
   final List<DownloadTask> tasks = <DownloadTask>[];
   final Map<String, String> _requestToTask = <String, String>{};
+  final Map<String, _PendingAnalysis> _analyses = <String, _PendingAnalysis>{};
+  int _analysisGeneration = 0;
+  MediaInfo? analyzedMedia;
+  String? analyzedUrl;
+  String? analysisMessage;
+  bool isAnalyzing = false;
   Map<String, dynamic>? capabilities;
+  Map<String, dynamic>? engineVersion;
+  Map<String, dynamic>? engineDiagnostics;
+  String? engineSessionId;
   bool isConnecting = false;
   String? connectionMessage;
   bool get isConnected => _worker != null;
-  bool get canDownload => isConnected && capabilities?['ytDlpInstalled'] == true;
+  bool get canAnalyze => isConnected && capabilities?['extractInfo'] == true;
+  bool get canDownload => isConnected && capabilities?['download'] == true &&
+      capabilities?['mediaVerification'] == true;
 
   Future<void> connect() async {
     if (isConnecting || isConnected) return;
@@ -62,13 +90,26 @@ class DownloadController extends ChangeNotifier {
     connectionMessage = null;
     notifyListeners();
     try {
-      final worker = await DesktopWorkerClient.start();
+      final worker = await _workerStarter();
       _worker = worker;
       _eventSubscription = worker.events.listen(_onEvent);
       capabilities = await worker.waitForHandshake();
-      connectionMessage = capabilities?['ytDlpInstalled'] == true
-          ? 'Desktop worker and yt-dlp are ready.'
-          : 'Worker connected, but yt-dlp is not installed in its Python environment.';
+      engineSessionId = worker.engineSessionId;
+      connectionMessage = capabilities?['ytDlpInstalled'] != true
+          ? 'Engine connected, but the pinned yt-dlp component is unavailable.'
+          : capabilities?['mediaVerification'] != true
+              ? 'Analysis is available, but downloads stay disabled until the private FFprobe verifier is present.'
+              : 'Private desktop engine is ready for analysis and verified downloads.';
+      worker.send(<String, dynamic>{
+        'protocolVersion': workerProtocolVersion,
+        'requestId': _newId('version'),
+        'command': 'version',
+      });
+      worker.send(<String, dynamic>{
+        'protocolVersion': workerProtocolVersion,
+        'requestId': _newId('diagnostics'),
+        'command': 'diagnostics',
+      });
     } catch (error) {
       final worker = _worker;
       _worker = null;
@@ -89,10 +130,119 @@ class DownloadController extends ChangeNotifier {
       return 'Enter a complete http or https URL.';
     }
     if (uri.userInfo.isNotEmpty) return 'Remove embedded username/password from the URL.';
+    final host = uri.host.toLowerCase();
+    final address = InternetAddress.tryParse(host);
+    if (host == 'localhost' || host.endsWith('.localhost') ||
+        address?.isLoopback == true || address?.isLinkLocal == true ||
+        address?.isMulticast == true || address?.isAnyLocal == true ||
+        _isPrivateIpv4(address) || _isUniqueLocalIpv6(address)) {
+      return 'Local and private network addresses are not supported.';
+    }
     return null;
   }
 
+  static bool _isPrivateIpv4(InternetAddress? address) {
+    if (address?.type != InternetAddressType.IPv4) return false;
+    final bytes = address!.rawAddress;
+    return bytes[0] == 0 || bytes[0] == 10 || bytes[0] == 127 ||
+        (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
+        (bytes[0] == 192 && bytes[1] == 168) ||
+        (bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127) ||
+        (bytes[0] >= 224);
+  }
+
+  static bool _isUniqueLocalIpv6(InternetAddress? address) =>
+      address?.type == InternetAddressType.IPv6 &&
+      (address!.rawAddress.first & 0xfe) == 0xfc;
+
+  void clearAnalysis() {
+    _analysisGeneration++;
+    analyzedMedia = null;
+    analyzedUrl = null;
+    analysisMessage = null;
+    isAnalyzing = false;
+    notifyListeners();
+  }
+
+  Future<MediaInfo?> analyze({
+    required String url,
+    required String outputDirectory,
+  }) async {
+    final normalizedUrl = url.trim();
+    final urlError = validateUrl(normalizedUrl);
+    if (urlError != null) {
+      analysisMessage = urlError;
+      notifyListeners();
+      return null;
+    }
+    if (outputDirectory.trim().isEmpty || !_isAbsolutePath(outputDirectory.trim())) {
+      analysisMessage = 'Choose an absolute output folder before analyzing.';
+      notifyListeners();
+      return null;
+    }
+    final worker = _worker;
+    if (worker == null || !canAnalyze || engineSessionId == null) {
+      analysisMessage = 'Connect the private desktop engine before analyzing a link.';
+      notifyListeners();
+      return null;
+    }
+
+    final generation = ++_analysisGeneration;
+    analyzedMedia = null;
+    analyzedUrl = null;
+    analysisMessage = null;
+    isAnalyzing = true;
+    final taskId = _newId('analysis');
+    final attemptId = _newId('attempt');
+    final requestId = _newId('request');
+    final pending = _PendingAnalysis(
+      attemptId: attemptId,
+      engineSessionId: engineSessionId!,
+      sourceUrl: normalizedUrl,
+    );
+    _analyses[taskId] = pending;
+    notifyListeners();
+    try {
+      worker.send(<String, dynamic>{
+        'protocolVersion': workerProtocolVersion,
+        'requestId': requestId,
+        'command': 'extract',
+        'taskId': taskId,
+        'attemptId': attemptId,
+        'url': normalizedUrl,
+        'mode': 'video',
+        'outputDirectory': outputDirectory.trim(),
+      });
+      final media = await pending.completer.future.timeout(const Duration(seconds: 90));
+      if (generation == _analysisGeneration) {
+        analyzedMedia = media;
+        analyzedUrl = normalizedUrl;
+        analysisMessage = null;
+      }
+      return media;
+    } catch (error) {
+      if (generation == _analysisGeneration) {
+        analysisMessage = _redactEngineMessage(error.toString());
+      }
+      try {
+        worker.send(<String, dynamic>{
+          'protocolVersion': workerProtocolVersion,
+          'requestId': _newId('cancel-analysis'),
+          'command': 'cancel',
+          'taskId': taskId,
+          'attemptId': attemptId,
+        });
+      } catch (_) {}
+      return null;
+    } finally {
+      _analyses.remove(taskId);
+      if (generation == _analysisGeneration) isAnalyzing = false;
+      notifyListeners();
+    }
+  }
+
   Future<String?> enqueue({
+
     required String url,
     required String outputDirectory,
     required String mode,
@@ -107,15 +257,28 @@ class DownloadController extends ChangeNotifier {
     }
     final worker = _worker;
     if (worker == null) return 'Connect the desktop engine before adding a download.';
-    if (!canDownload) return 'Install yt-dlp in the worker Python environment before downloading.';
+    if (!canDownload) return 'The desktop engine is not ready for media downloads.';
+    if (mode != 'video') return 'Only video downloads are enabled in this build stage.';
+    if (analyzedUrl != normalizedUrl || analyzedMedia == null) {
+      return 'Analyze this link before selecting a supported format.';
+    }
+    final selectedFormat = analyzedMedia!.formats.where((format) =>
+        format.id == formatId && !format.id.contains('+') &&
+        !format.hasDrm && !format.audioOnly && !format.videoOnly);
+    if (formatId == null || selectedFormat.isEmpty) {
+      return 'Choose an available single-file video format. Separate audio/video streams are not supported here.';
+    }
 
     final id = _newId('task');
+    final attemptId = _newId('attempt');
     final requestId = _newId('request');
     final task = DownloadTask(
       id: id,
+      attemptId: attemptId,
       url: normalizedUrl,
       outputDirectory: outputDirectory.trim(),
       mode: mode,
+      engineSessionId: engineSessionId!,
       formatId: formatId?.trim().isEmpty == true ? null : formatId?.trim(),
       audioFormat: audioFormat,
     );
@@ -128,6 +291,7 @@ class DownloadController extends ChangeNotifier {
         'requestId': requestId,
         'command': 'enqueue',
         'taskId': id,
+        'attemptId': attemptId,
         'url': normalizedUrl,
         'mode': mode,
         'outputDirectory': outputDirectory.trim(),
@@ -146,24 +310,161 @@ class DownloadController extends ChangeNotifier {
   Future<void> cancel(String taskId) async {
     final worker = _worker;
     if (worker == null) return;
+    final task = _findTask(taskId);
+    if (task == null || <DownloadStatus>{DownloadStatus.completed, DownloadStatus.failed, DownloadStatus.canceled}.contains(task.status)) return;
     try {
       worker.send(<String, dynamic>{
         'protocolVersion': workerProtocolVersion,
         'requestId': _newId('cancel'),
         'command': 'cancel',
         'taskId': taskId,
+        'attemptId': task.attemptId,
       });
     } catch (_) {
       // A worker exit event will update the task state if applicable.
     }
   }
 
+  void _handleAnalysisEvent(String taskId, _PendingAnalysis pending, Map<String, dynamic> event) {
+    final sessionId = event['engineSessionId'];
+    final attemptId = event['attemptId'];
+    final sequence = event['sequence'];
+    if (sessionId != pending.engineSessionId || attemptId != pending.attemptId ||
+        sequence is! int || sequence <= pending.lastSequence) {
+      return;
+    }
+    pending.lastSequence = sequence;
+    switch (event['type']) {
+      case 'metadata':
+        final raw = event['media'];
+        if (raw is! Map<String, dynamic>) {
+          pending.completer.completeError(StateError('The engine returned malformed media information.'));
+          _analyses.remove(taskId);
+          break;
+        }
+        final media = _parseMediaInfo(raw, pending.sourceUrl);
+        if (media.isPlaylist) {
+          pending.completer.completeError(StateError(
+            'Playlist links are not supported. Paste a link to one media item instead.',
+          ));
+          _analyses.remove(taskId);
+        } else {
+          pending.mediaInfo = media;
+        }
+        break;
+      case 'extraction_completed':
+        final media = pending.mediaInfo;
+        if (media == null) {
+          pending.completer.completeError(StateError('The engine returned no media information.'));
+        } else {
+          pending.completer.complete(media);
+        }
+        _analyses.remove(taskId);
+        break;
+      case 'error':
+        final payload = event['error'];
+        final message = payload is Map<String, dynamic>
+            ? payload['message'] as String? ?? 'The engine could not analyze this link.'
+            : 'The engine could not analyze this link.';
+        pending.completer.completeError(StateError(_redactEngineMessage(message)));
+        _analyses.remove(taskId);
+        break;
+      case 'canceled':
+        pending.completer.completeError(StateError('Link analysis was canceled.'));
+        _analyses.remove(taskId);
+        break;
+    }
+  }
+
+  static MediaInfo _parseMediaInfo(Map<String, dynamic> raw, String sourceUrl) {
+    final formats = <MediaFormat>[];
+    final rawFormats = raw['formats'];
+    if (rawFormats is List) {
+      for (final item in rawFormats) {
+        if (item is! Map<String, dynamic>) continue;
+        final id = item['formatId'];
+        if (id is! String || id.isEmpty) continue;
+        final exact = item['filesize'];
+        final approximate = item['filesizeApprox'];
+        final bytes = exact is int ? exact : approximate is int ? approximate : null;
+        formats.add(MediaFormat(
+          id: id,
+          extension: item['ext'] as String?,
+          videoCodec: item['videoCodec'] as String?,
+          audioCodec: item['audioCodec'] as String?,
+          width: item['width'] as int?,
+          height: item['height'] as int?,
+          frameRate: (item['fps'] as num?)?.toDouble(),
+          language: item['language'] as String?,
+          hasDrm: item['hasDrm'] == true,
+          size: SizeEstimate(
+            bytes: bytes,
+            confidence: exact is int
+                ? SizeConfidence.exact
+                : approximate is int
+                    ? SizeConfidence.estimated
+                    : SizeConfidence.unknown,
+          ),
+        ));
+      }
+    }
+    final parsedSource = Uri.tryParse(sourceUrl);
+    final thumbnail = raw['thumbnail'];
+    final duration = raw['durationSeconds'];
+    return MediaInfo(
+      title: raw['title'] as String? ?? 'Untitled media',
+      formats: List<MediaFormat>.unmodifiable(formats),
+      uploader: raw['uploader'] as String?,
+      durationSeconds: duration is num ? duration.round() : null,
+      thumbnailUri: thumbnail is String ? Uri.tryParse(thumbnail) : null,
+      sourceHost: parsedSource?.host,
+      isPlaylist: raw['isPlaylist'] == true,
+      playlistItemCount: raw['playlistItemCount'] as int?,
+      subtitles: const [],
+    );
+  }
+
+  static String _redactEngineMessage(String value) => value
+      .replaceAll(RegExp(r'https?://[^\s]+', caseSensitive: false), '[source URL]')
+      .replaceAll(RegExp(r'(token|signature|sig|auth|key)=([^&\s]+)', caseSensitive: false), r'$1=[redacted]')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+
   void _onEvent(Map<String, dynamic> event) {
+    final rawTaskId = event['taskId'];
+    if (rawTaskId is String) {
+      final analysis = _analyses[rawTaskId];
+      if (analysis != null) {
+        _handleAnalysisEvent(rawTaskId, analysis, event);
+        notifyListeners();
+        return;
+      }
+    }
     final taskId = event['taskId'] as String? ?? _requestToTask[event['requestId']];
     final task = taskId == null ? null : _findTask(taskId);
+    if (task != null) {
+      final attemptId = event['attemptId'];
+      final sessionId = event['engineSessionId'];
+      final sequence = event['sequence'];
+      if (attemptId != task.attemptId || sessionId != task.engineSessionId ||
+          sequence is! int || sequence <= task.lastSequence) {
+        return;
+      }
+      task.lastSequence = sequence;
+      final domainEvent = _domainEventFor(task, event, sequence);
+      if (domainEvent != null) {
+        final applied = DownloadStateMachine.apply(task.domainState, domainEvent);
+        if (!applied.accepted) return;
+        task.domainState = applied.state;
+      }
+    }
     if (event['type'] == 'accepted' && event['capabilities'] is Map<String, dynamic>) {
       capabilities = event['capabilities'] as Map<String, dynamic>;
-      connectionMessage = 'Desktop engine connected';
+      connectionMessage = 'Private desktop engine connected';
+    } else if (event['type'] == 'engine_version' && event['engine'] is Map<String, dynamic>) {
+      engineVersion = event['engine'] as Map<String, dynamic>;
+    } else if (event['type'] == 'diagnostics_result' && event['diagnostics'] is Map<String, dynamic>) {
+      engineDiagnostics = event['diagnostics'] as Map<String, dynamic>;
     }
     if (task != null) {
       switch (event['type']) {
@@ -176,6 +477,8 @@ class DownloadController extends ChangeNotifier {
             'extracting' => DownloadStatus.extracting,
             'downloading' => DownloadStatus.downloading,
             'processing' => DownloadStatus.processing,
+            'verifying' => DownloadStatus.verifying,
+            'publishing' => DownloadStatus.publishing,
             _ => task.status,
           };
           if (event['title'] is String && (event['title'] as String).isNotEmpty) {
@@ -198,9 +501,17 @@ class DownloadController extends ChangeNotifier {
           if (media is Map<String, dynamic>) task.title = media['title'] as String?;
           break;
         case 'completed':
+          final outputFileName = event['outputFileName'];
+          if (event['verified'] != true || outputFileName is! String ||
+              !_verifyPublishedOutput(task, outputFileName)) {
+            task.status = DownloadStatus.failed;
+            task.error = 'The worker did not provide a readable, verified output file.';
+            task.stage = 'output verification failed';
+            break;
+          }
           task.status = DownloadStatus.completed;
           task.progress = 1;
-          task.stage = 'engine completed; verify output';
+          task.stage = 'verified and published';
           break;
         case 'canceled':
           task.status = DownloadStatus.canceled;
@@ -221,8 +532,11 @@ class DownloadController extends ChangeNotifier {
       final code = event['exitCode'];
       connectionMessage = 'Desktop engine stopped (exit $code)';
       _worker = null;
-      for (final item in tasks.where((item) => item.status == DownloadStatus.downloading ||
-          item.status == DownloadStatus.processing || item.status == DownloadStatus.extracting)) {
+      for (final item in tasks.where((item) => !<DownloadStatus>{
+        DownloadStatus.completed,
+        DownloadStatus.failed,
+        DownloadStatus.canceled,
+      }.contains(item.status))) {
         item.status = DownloadStatus.failed;
         item.error = 'The worker stopped unexpectedly. Re-add the task to retry.';
       }
@@ -232,11 +546,159 @@ class DownloadController extends ChangeNotifier {
     notifyListeners();
   }
 
+  DownloadEvent? _domainEventFor(DownloadTask task, Map<String, dynamic> event, int sequence) {
+    final rawTime = event['timestamp'];
+    final timestamp = rawTime is String ? DateTime.tryParse(rawTime) ?? DateTime.now() : DateTime.now();
+    final type = event['type'];
+    if (type == 'stage') {
+      final phase = switch (event['stage']) {
+        'extracting' => DownloadPhase.extracting,
+        'downloading' => DownloadPhase.transferring,
+        'processing' => DownloadPhase.processing,
+        'verifying' => DownloadPhase.verifying,
+        'publishing' => DownloadPhase.publishing,
+        _ => null,
+      };
+      if (phase == null) return null;
+      return DownloadEvent(
+        taskId: task.id,
+        attemptId: task.attemptId,
+        engineSessionId: task.engineSessionId,
+        sequence: sequence,
+        timestamp: timestamp,
+        kind: DownloadEventKind.phaseChanged,
+        phase: phase,
+      );
+    }
+    if (type == 'progress') {
+      final raw = event['progress'];
+      if (raw is! Map<String, dynamic>) return null;
+      final fraction = raw['fraction'];
+      final speed = raw['speedBytesPerSecond'];
+      final eta = raw['etaSeconds'];
+      return DownloadEvent(
+        taskId: task.id,
+        attemptId: task.attemptId,
+        engineSessionId: task.engineSessionId,
+        sequence: sequence,
+        timestamp: timestamp,
+        kind: DownloadEventKind.progress,
+        progress: DownloadProgress(
+          fraction: fraction is num ? fraction.toDouble() : null,
+          bytesTransferred: raw['bytesDownloaded'] as int?,
+          bytesTotal: raw['bytesTotal'] as int?,
+          bytesPerSecond: speed is num ? speed.toDouble() : null,
+          etaSeconds: eta is num ? eta.round() : null,
+        ),
+      );
+    }
+    if (type == 'completed') {
+      final name = event['outputFileName'];
+      final verified = event['verified'] == true && name is String &&
+          _verifyPublishedOutput(task, name);
+      if (!verified) {
+        return DownloadEvent(
+          taskId: task.id,
+          attemptId: task.attemptId,
+          engineSessionId: task.engineSessionId,
+          sequence: sequence,
+          timestamp: timestamp,
+          kind: DownloadEventKind.failed,
+          error: const DownloadError(
+            category: DownloadErrorCategory.integrity,
+            message: 'The engine did not provide a readable, verified output file.',
+          ),
+        );
+      }
+      return DownloadEvent(
+        taskId: task.id,
+        attemptId: task.attemptId,
+        engineSessionId: task.engineSessionId,
+        sequence: sequence,
+        timestamp: timestamp,
+        kind: DownloadEventKind.completed,
+        publishedLocation: '${task.outputDirectory}${Platform.pathSeparator}$name',
+      );
+    }
+    if (type == 'error') {
+      final raw = event['error'];
+      final code = raw is Map<String, dynamic> ? raw['code'] as String? : null;
+      final message = raw is Map<String, dynamic>
+          ? raw['message'] as String? ?? 'The media engine failed.'
+          : 'The media engine failed.';
+      return DownloadEvent(
+        taskId: task.id,
+        attemptId: task.attemptId,
+        engineSessionId: task.engineSessionId,
+        sequence: sequence,
+        timestamp: timestamp,
+        kind: DownloadEventKind.failed,
+        error: DownloadError(
+          category: _errorCategory(code),
+          message: _redactEngineMessage(message),
+          retryable: raw is Map<String, dynamic> && raw['retryable'] == true,
+        ),
+      );
+    }
+    if (type == 'canceled') {
+      return DownloadEvent(
+        taskId: task.id,
+        attemptId: task.attemptId,
+        engineSessionId: task.engineSessionId,
+        sequence: sequence,
+        timestamp: timestamp,
+        kind: DownloadEventKind.canceled,
+      );
+    }
+    return null;
+  }
+
+  static DownloadErrorCategory _errorCategory(String? code) => switch (code) {
+        'invalid_request' || 'playlist_unsupported' => DownloadErrorCategory.invalidRequest,
+        'unsupported_source' => DownloadErrorCategory.unsupportedSource,
+        'extractor_error' => DownloadErrorCategory.extractorChanged,
+        'authentication_required' => DownloadErrorCategory.authenticationRequired,
+        'network_error' => DownloadErrorCategory.network,
+        'rate_limited' => DownloadErrorCategory.throttled,
+        'format_unavailable' => DownloadErrorCategory.formatUnavailable,
+        'javascript_runtime_missing' => DownloadErrorCategory.javascriptRuntimeMissing,
+        'media_tools_missing' => DownloadErrorCategory.mediaToolsMissing,
+        'disk_full' => DownloadErrorCategory.diskSpace,
+        'output_integrity' => DownloadErrorCategory.integrity,
+        'staging_failed' => DownloadErrorCategory.permission,
+        'publication_failed' => DownloadErrorCategory.publication,
+        'engine_dependency_missing' => DownloadErrorCategory.engineUnavailable,
+        _ => DownloadErrorCategory.unknown,
+      };
+
   DownloadTask? _findTask(String id) {
     for (final task in tasks) {
       if (task.id == id) return task;
     }
     return null;
+  }
+
+  static bool _verifyPublishedOutput(DownloadTask task, String outputFileName) {
+    if (outputFileName.isEmpty || outputFileName == '.' || outputFileName == '..' ||
+        outputFileName.contains('/') || outputFileName.contains('\\')) {
+      return false;
+    }
+    final separator = Platform.pathSeparator;
+    final file = File('${task.outputDirectory}$separator$outputFileName');
+    try {
+      if (FileSystemEntity.typeSync(file.path, followLinks: false) != FileSystemEntityType.file ||
+          file.lengthSync() <= 0) {
+        return false;
+      }
+      final handle = file.openSync(mode: FileMode.read);
+      try {
+        return handle.readByteSync() >= 0;
+      } finally {
+        handle.closeSync();
+      }
+    } on FileSystemException {
+      return false;
+    }
   }
 
   static bool _isAbsolutePath(String path) {
@@ -256,11 +718,17 @@ class DownloadController extends ChangeNotifier {
     if (Platform.isAndroid || Platform.isIOS) {
       return 'The Flutter screen is present, but the native Android download engine is not implemented yet.';
     }
-    if (text.contains('Could not locate engines/desktop_worker/worker.py')) {
-      return 'Worker script not found. Open the app from the project root or configure MEDIA_WORKER_SCRIPT.';
+    if (text.contains('Bundled Linux engine runtime')) {
+      return 'The private Linux engine runtime is incomplete. Reinstall a complete Harp build or inspect engine diagnostics.';
     }
-    if (text.contains('Failed to start') || text.contains('No such file')) {
-      return 'Python was not found. Install Python 3.11+ or set MEDIA_WORKER_PYTHON.';
+    if (text.contains('Developer engine override')) {
+      return 'Developer mode requires absolute worker and interpreter paths plus HARP_DEVELOPER_ENGINE=true at build time.';
+    }
+    if (text.contains('private downloader engine')) {
+      return 'This build has no downloader engine for the current operating system or architecture.';
+    }
+    if (text.contains('Could not locate') || text.contains('Failed to start') || text.contains('No such file')) {
+      return 'The selected desktop engine could not be started. Check the private runtime bundle or explicit developer configuration.';
     }
     if (text.contains('yt-dlp') || text.contains('dependency')) {
       return 'The worker started, but the yt-dlp dependency is not ready.';
@@ -270,8 +738,29 @@ class DownloadController extends ChangeNotifier {
 
   @override
   void dispose() {
+    for (final pending in _analyses.values) {
+      if (!pending.completer.isCompleted) {
+        pending.completer.completeError(StateError('The application was closed during analysis.'));
+      }
+    }
+    _analyses.clear();
     _eventSubscription?.cancel();
     _worker?.close();
     super.dispose();
   }
+}
+
+class _PendingAnalysis {
+  _PendingAnalysis({
+    required this.attemptId,
+    required this.engineSessionId,
+    required this.sourceUrl,
+  });
+
+  final String attemptId;
+  final String engineSessionId;
+  final String sourceUrl;
+  final Completer<MediaInfo> completer = Completer<MediaInfo>();
+  int lastSequence = 0;
+  MediaInfo? mediaInfo;
 }

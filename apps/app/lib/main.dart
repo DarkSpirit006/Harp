@@ -1,7 +1,8 @@
 import 'dart:io';
 
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/material.dart';
 
+import 'domain/engine_contract.dart';
 import 'download_controller.dart';
 
 const _accent = Color(0xFF8374F7);
@@ -248,17 +249,63 @@ class _NavButton extends StatelessWidget {
 class _BrandMark extends StatelessWidget {
   const _BrandMark({required this.size});
   final double size;
+
   @override
-  Widget build(BuildContext context) => ClipRRect(
-    borderRadius: BorderRadius.circular(size * 0.24),
-    child: Image.asset(
-      'assets/harp_seal_icon.png',
-      width: size,
-      height: size,
-      fit: BoxFit.cover,
-      semanticLabel: 'Harp seal download icon',
+  Widget build(BuildContext context) => SizedBox.square(
+    dimension: size,
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.primaryContainer,
+        borderRadius: BorderRadius.circular(size * 0.24),
+      ),
+      child: CustomPaint(
+        painter: _HarpMarkPainter(
+          color: Theme.of(context).colorScheme.onPrimaryContainer,
+        ),
+        child: const Semantics(label: 'Harp symbol', child: SizedBox.expand()),
+      ),
     ),
   );
+}
+
+/// Small original vector mark; no third-party imagery or fonts are bundled.
+class _HarpMarkPainter extends CustomPainter {
+  const _HarpMarkPainter({required this.color});
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final scale = size.shortestSide / 40;
+    final origin = Offset((size.width - 40 * scale) / 2, (size.height - 40 * scale) / 2);
+    canvas.save();
+    canvas.translate(origin.dx, origin.dy);
+    canvas.scale(scale);
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.2
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final frame = Path()
+      ..moveTo(11, 32)
+      ..cubicTo(13, 27, 13, 19, 16, 10)
+      ..cubicTo(17, 7, 20, 6, 26, 7)
+      ..lineTo(29, 8)
+      ..cubicTo(26, 15, 26, 23, 29, 32)
+      ..moveTo(11, 32)
+      ..quadraticBezierTo(20, 35, 29, 32);
+    canvas.drawPath(frame, stroke);
+    for (var i = 0; i < 5; i++) {
+      final x = 16.5 + i * 2.45;
+      final top = 11.0 + i * 0.24;
+      canvas.drawLine(Offset(x, top), Offset(x + 0.15, 31 - i * 0.08), stroke);
+    }
+    canvas.drawCircle(const Offset(11, 32), 1.6, Paint()..color = color);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_HarpMarkPainter oldDelegate) => oldDelegate.color != color;
 }
 
 class _EnginePill extends StatelessWidget {
@@ -275,7 +322,7 @@ class _EnginePill extends StatelessWidget {
       child: Row(mainAxisSize: MainAxisSize.min, children: [
         Container(width: 7, height: 7, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
         const SizedBox(width: 8),
-        Text(connected ? 'Engine ready' : controller.isConnecting ? 'Connecting' : workerConnected ? 'yt-dlp missing' : 'Engine offline', style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w700)),
+        Text(connected ? 'Engine ready' : controller.isConnecting ? 'Connecting' : workerConnected ? 'Engine unavailable' : 'Engine offline', style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w700)),
       ]),
     );
   }
@@ -339,9 +386,7 @@ class DownloadComposer extends StatefulWidget {
 class _DownloadComposerState extends State<DownloadComposer> {
   late final TextEditingController _urlController;
   late final TextEditingController _outputController;
-  late final TextEditingController _formatController;
-  String _mode = 'video';
-  String _audioFormat = 'mp3';
+  String? _selectedFormatId;
   bool _submitting = false;
 
   @override
@@ -349,14 +394,12 @@ class _DownloadComposerState extends State<DownloadComposer> {
     super.initState();
     _urlController = TextEditingController();
     _outputController = TextEditingController(text: _defaultOutputDirectory());
-    _formatController = TextEditingController();
   }
 
   @override
   void dispose() {
     _urlController.dispose();
     _outputController.dispose();
-    _formatController.dispose();
     super.dispose();
   }
 
@@ -365,15 +408,39 @@ class _DownloadComposerState extends State<DownloadComposer> {
     return '$home${Platform.pathSeparator}Downloads';
   }
 
+  List<MediaFormat> _supportedFormats(MediaInfo? media) {
+    final formats = media?.formats
+            .where((format) => !format.id.contains('+') && !format.hasDrm && !format.audioOnly && !format.videoOnly)
+            .toList() ??
+        <MediaFormat>[];
+    formats.sort((left, right) => (right.height ?? 0).compareTo(left.height ?? 0));
+    return List<MediaFormat>.unmodifiable(formats);
+  }
+
+  Future<void> _analyze() async {
+    if (widget.controller.isAnalyzing) return;
+    final media = await widget.controller.analyze(
+      url: _urlController.text,
+      outputDirectory: _outputController.text,
+    );
+    if (!mounted) return;
+    final options = _supportedFormats(media);
+    setState(() => _selectedFormatId = options.isEmpty ? null : options.first.id);
+    if (media == null && widget.controller.analysisMessage != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(widget.controller.analysisMessage!)),
+      );
+    }
+  }
+
   Future<void> _submit() async {
     if (_submitting) return;
     setState(() => _submitting = true);
     final error = await widget.controller.enqueue(
       url: _urlController.text,
       outputDirectory: _outputController.text,
-      mode: _mode,
-      formatId: _mode == 'video' ? _formatController.text : null,
-      audioFormat: _audioFormat,
+      mode: 'video',
+      formatId: _selectedFormatId,
     );
     if (!mounted) return;
     setState(() => _submitting = false);
@@ -381,13 +448,19 @@ class _DownloadComposerState extends State<DownloadComposer> {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
     } else {
       _urlController.clear();
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Added to the local engine queue.')));
+      _selectedFormatId = null;
+      widget.controller.clearAnalysis();
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Added to this session’s queue.')));
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final reviewed = widget.controller.analyzedMedia != null &&
+        widget.controller.analyzedUrl == _urlController.text.trim();
+    final available = _supportedFormats(widget.controller.analyzedMedia);
+    final canEnqueue = reviewed && available.any((format) => format.id == _selectedFormatId);
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(22),
@@ -397,7 +470,7 @@ class _DownloadComposerState extends State<DownloadComposer> {
             const SizedBox(width: 12),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('Add a download', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
-              Text('Links stay on your device; nothing is uploaded by this app.', style: theme.textTheme.bodySmall?.copyWith(color: _muted)),
+              Text('The local engine contacts the source site; Harp has no cloud queue.', style: theme.textTheme.bodySmall?.copyWith(color: _muted)),
             ])),
           ]),
           const SizedBox(height: 20),
@@ -410,41 +483,42 @@ class _DownloadComposerState extends State<DownloadComposer> {
               hintText: 'https://…',
               prefixIcon: Icon(Icons.link_rounded),
             ),
-            onSubmitted: (_) => FocusScope.of(context).nextFocus(),
+            onChanged: (value) {
+              if (widget.controller.analyzedUrl != null &&
+                  widget.controller.analyzedUrl != value.trim()) {
+                _selectedFormatId = null;
+                widget.controller.clearAnalysis();
+              }
+            },
+            onSubmitted: (_) => _analyze(),
           ),
           const SizedBox(height: 14),
-          LayoutBuilder(builder: (context, constraints) {
-            final modeControl = SegmentedButton<String>(
-              segments: const [
-                ButtonSegment(value: 'video', label: Text('Video'), icon: Icon(Icons.smart_display_outlined)),
-                ButtonSegment(value: 'audio', label: Text('Audio'), icon: Icon(Icons.headphones_rounded)),
-              ],
-              selected: <String>{_mode},
-              onSelectionChanged: (selection) => setState(() => _mode = selection.first),
-              showSelectedIcon: false,
-            );
-            final options = _mode == 'audio'
-                ? DropdownButtonFormField<String>(
-                    initialValue: _audioFormat,
-                    decoration: const InputDecoration(labelText: 'Audio format', prefixIcon: Icon(Icons.graphic_eq_rounded)),
-                    items: const [
-                      DropdownMenuItem(value: 'mp3', child: Text('MP3')),
-                      DropdownMenuItem(value: 'm4a', child: Text('M4A')),
-                      DropdownMenuItem(value: 'opus', child: Text('OPUS')),
-                      DropdownMenuItem(value: 'flac', child: Text('FLAC')),
-                      DropdownMenuItem(value: 'wav', child: Text('WAV')),
-                    ],
-                    onChanged: (value) => setState(() => _audioFormat = value ?? 'mp3'),
-                  )
-                : TextField(
-                    controller: _formatController,
-                    decoration: const InputDecoration(labelText: 'Format ID (optional)', hintText: 'e.g. 137+140', prefixIcon: Icon(Icons.tune_rounded)),
-                  );
-            if (constraints.maxWidth > 680) {
-              return Row(children: [Expanded(child: modeControl), const SizedBox(width: 14), Expanded(child: options)]);
-            }
-            return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [modeControl, const SizedBox(height: 12), options]);
-          }),
+          Align(
+            alignment: Alignment.centerRight,
+            child: FilledButton.tonalIcon(
+              onPressed: widget.controller.canAnalyze && !widget.controller.isAnalyzing ? _analyze : null,
+              icon: widget.controller.isAnalyzing
+                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.manage_search_rounded),
+              label: Text(widget.controller.isAnalyzing ? 'Analyzing…' : 'Analyze link'),
+            ),
+          ),
+          if (widget.controller.analysisMessage != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              widget.controller.analysisMessage!,
+              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+            ),
+          ],
+          if (widget.controller.analyzedMedia case final media?) ...[
+            const SizedBox(height: 14),
+            _MediaReviewCard(
+              media: media,
+              formats: _supportedFormats(media),
+              selectedFormatId: _selectedFormatId,
+              onFormatSelected: (value) => setState(() => _selectedFormatId = value),
+            ),
+          ],
           const SizedBox(height: 14),
           TextField(
             controller: _outputController,
@@ -454,18 +528,95 @@ class _DownloadComposerState extends State<DownloadComposer> {
           Row(children: [
             const Icon(Icons.info_outline_rounded, size: 16, color: _muted),
             const SizedBox(width: 7),
-            Expanded(child: Text('Requires a connected desktop worker and a supported source.', style: theme.textTheme.bodySmall?.copyWith(color: _muted))),
+            Expanded(child: Text(
+              'Queue and history are session-only; they clear when Harp closes.',
+              style: theme.textTheme.bodySmall?.copyWith(color: _muted),
+            )),
             const SizedBox(width: 12),
             FilledButton.icon(
-              onPressed: _submitting || !widget.controller.canDownload ? null : _submit,
-              icon: _submitting ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.arrow_downward_rounded, size: 18),
-              label: Text(_submitting ? 'Adding…' : 'Add to queue'),
+              onPressed: _submitting || !widget.controller.canDownload || !canEnqueue ? null : _submit,
+              icon: _submitting
+                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.arrow_downward_rounded, size: 18),
+              label: Text(_submitting ? 'Adding…' : 'Download'),
               style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 15)),
             ),
           ]),
         ]),
       ),
     );
+  }
+}
+
+class _MediaReviewCard extends StatelessWidget {
+  const _MediaReviewCard({
+    required this.media,
+    required this.formats,
+    required this.selectedFormatId,
+    required this.onFormatSelected,
+  });
+
+  final MediaInfo media;
+  final List<MediaFormat> formats;
+  final String? selectedFormatId;
+  final ValueChanged<String?> onFormatSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final duration = media.durationSeconds == null ? null : _duration(media.durationSeconds!);
+    final details = <String>[
+      if (media.uploader?.isNotEmpty == true) media.uploader!,
+      if (duration != null) duration,
+      '${formats.length} supported format${formats.length == 1 ? '' : 's'}',
+    ];
+    return Card(
+      color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(media.title, maxLines: 2, overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800)),
+          const SizedBox(height: 4),
+          Text(details.join(' · '), style: theme.textTheme.bodySmall?.copyWith(color: _muted)),
+          const SizedBox(height: 12),
+          if (formats.isEmpty)
+            Text(
+              'No DRM-free single-file video format is available. This build does not merge separate audio and video streams.',
+              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+            )
+          else
+            DropdownButtonFormField<String>(
+              key: ValueKey(formats.map((format) => format.id).join('|')),
+              initialValue: formats.any((format) => format.id == selectedFormatId)
+                  ? selectedFormatId
+                  : formats.first.id,
+              decoration: const InputDecoration(
+                labelText: 'Available video format',
+                prefixIcon: Icon(Icons.high_quality_outlined),
+              ),
+              items: [
+                for (final format in formats)
+                  DropdownMenuItem(
+                    value: format.id,
+                    child: Text(_formatLabel(format), overflow: TextOverflow.ellipsis),
+                  ),
+              ],
+              onChanged: onFormatSelected,
+            ),
+        ]),
+      ),
+    );
+  }
+
+  static String _formatLabel(MediaFormat format) {
+    final parts = <String>[
+      if (format.height != null) '${format.height}p',
+      if (format.width != null && format.height != null) '${format.width}×${format.height}',
+      if (format.extension?.isNotEmpty == true) format.extension!.toUpperCase(),
+      if (format.size.bytes != null) _bytes(format.size.bytes!),
+    ];
+    return parts.isEmpty ? 'Video format' : parts.join(' · ');
   }
 }
 
@@ -488,9 +639,9 @@ class _ConnectionBanner extends StatelessWidget {
         Icon(connected ? Icons.check_circle_outline : Icons.info_outline_rounded, color: connected ? Colors.green : _accent),
         const SizedBox(width: 12),
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(connected ? 'Desktop engine connected' : workerConnected ? 'Worker connected; engine dependency missing' : 'Desktop engine is not connected', style: const TextStyle(fontWeight: FontWeight.w700)),
+          Text(connected ? 'Verified download engine ready' : workerConnected ? 'Engine connected; downloads unavailable' : 'Private desktop engine is not connected', style: const TextStyle(fontWeight: FontWeight.w700)),
           const SizedBox(height: 3),
-          Text(controller.connectionMessage ?? 'The first run needs Python 3.11+ and the worker available in this project.', style: theme.textTheme.bodySmall?.copyWith(color: _muted)),
+          Text(controller.connectionMessage ?? 'Install a complete private Linux engine bundle to enable analysis and downloads.', style: theme.textTheme.bodySmall?.copyWith(color: _muted)),
         ])),
         if (!workerConnected)
           OutlinedButton(
@@ -538,7 +689,7 @@ class DownloadTaskCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final active = <DownloadStatus>{DownloadStatus.submitting, DownloadStatus.queued, DownloadStatus.extracting, DownloadStatus.downloading, DownloadStatus.processing}.contains(task.status);
+    final active = <DownloadStatus>{DownloadStatus.submitting, DownloadStatus.queued, DownloadStatus.extracting, DownloadStatus.downloading, DownloadStatus.processing, DownloadStatus.verifying, DownloadStatus.publishing}.contains(task.status);
     final isFailed = task.status == DownloadStatus.failed;
     return Card(
       child: Padding(
@@ -550,7 +701,7 @@ class DownloadTaskCard extends StatelessWidget {
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(task.displayTitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800)),
               const SizedBox(height: 4),
-              Text(task.url, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall?.copyWith(color: _muted)),
+              Text(task.displaySource, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall?.copyWith(color: _muted)),
             ])),
             const SizedBox(width: 10),
             _StatusChip(status: task.status),
@@ -566,7 +717,7 @@ class DownloadTaskCard extends StatelessWidget {
                 Text('~${_duration(task.etaSeconds!)} left', style: theme.textTheme.labelSmall?.copyWith(color: _muted)),
             ]),
           ],
-          if (task.status == DownloadStatus.queued || task.status == DownloadStatus.extracting || task.status == DownloadStatus.submitting) ...[
+          if (task.status == DownloadStatus.queued || task.status == DownloadStatus.extracting || task.status == DownloadStatus.submitting || task.status == DownloadStatus.verifying || task.status == DownloadStatus.publishing) ...[
             const SizedBox(height: 12),
             Row(children: [
               const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
@@ -583,7 +734,7 @@ class DownloadTaskCard extends StatelessWidget {
             Row(children: [
               const Icon(Icons.verified_outlined, size: 16, color: Color(0xFF238A62)),
               const SizedBox(width: 7),
-              Expanded(child: Text('Engine finished. Verify the file in the destination before treating it as complete.', style: theme.textTheme.bodySmall?.copyWith(color: _muted))),
+              Expanded(child: Text('Output verified and published to the selected folder.', style: theme.textTheme.bodySmall?.copyWith(color: _muted))),
             ]),
           ],
           if (active) ...[
@@ -614,11 +765,13 @@ class _StatusChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final (label, color) = switch (status) {
-      DownloadStatus.completed => ('Engine done', const Color(0xFF238A62)),
+      DownloadStatus.completed => ('Verified', const Color(0xFF238A62)),
       DownloadStatus.failed => ('Failed', Theme.of(context).colorScheme.error),
       DownloadStatus.canceled => ('Canceled', _muted),
       DownloadStatus.downloading => ('Downloading', _accent),
       DownloadStatus.processing => ('Processing', _accent),
+      DownloadStatus.verifying => ('Verifying', _accent),
+      DownloadStatus.publishing => ('Publishing', _accent),
       DownloadStatus.extracting => ('Extracting', _accent),
       DownloadStatus.queued => ('Queued', _muted),
       DownloadStatus.submitting => ('Adding', _muted),
@@ -637,7 +790,9 @@ String _statusLabel(DownloadStatus status) => switch (status) {
   DownloadStatus.extracting => 'Reading media information',
   DownloadStatus.downloading => 'Downloading',
   DownloadStatus.processing => 'Post-processing',
-  DownloadStatus.completed => 'Engine finished',
+  DownloadStatus.verifying => 'Checking the output file',
+  DownloadStatus.publishing => 'Publishing to the selected folder',
+  DownloadStatus.completed => 'Verified and published',
   DownloadStatus.failed => 'Failed',
   DownloadStatus.canceled => 'Canceled',
 };
@@ -676,13 +831,17 @@ class _EngineCard extends StatelessWidget {
         Row(children: [
           Icon(ready ? Icons.check_circle_rounded : Icons.circle_outlined, size: 18, color: ready ? const Color(0xFF238A62) : _muted),
           const SizedBox(width: 8),
-          Text(ready ? 'Engine ready' : workerConnected ? 'yt-dlp missing' : 'Worker offline', style: theme.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w800)),
+          Text(ready ? 'Engine ready' : workerConnected ? 'Downloads unavailable' : 'Private engine offline', style: theme.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w800)),
         ]),
         if (!compact) ...[
           const SizedBox(height: 8),
           Text(controller.connectionMessage ?? 'Connect the desktop engine to enable downloads.', style: theme.textTheme.bodySmall?.copyWith(color: _muted)),
           const SizedBox(height: 12),
-          if (!ready) OutlinedButton.icon(onPressed: controller.isConnecting ? null : controller.connect, icon: const Icon(Icons.sync_rounded, size: 16), label: Text(controller.isConnecting ? 'Connecting…' : 'Connect worker')),
+          if (!workerConnected) OutlinedButton.icon(
+            onPressed: controller.isConnecting ? null : controller.connect,
+            icon: const Icon(Icons.sync_rounded, size: 16),
+            label: Text(controller.isConnecting ? 'Connecting…' : 'Connect engine'),
+          ),
         ] else ...[
           const SizedBox(height: 5),
           Text('Desktop prototype · Python worker', style: theme.textTheme.labelSmall?.copyWith(color: _muted)),
@@ -723,10 +882,20 @@ class SettingsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final capabilities = controller.capabilities ?? const <String, dynamic>{};
+    final diagnostics = controller.engineDiagnostics ?? const <String, dynamic>{};
     final entries = <(String, String)>[
       ('Desktop worker', controller.isConnected ? 'Connected over JSON Lines protocol v1' : 'Not connected'),
-      ('Task persistence', 'Session-only in this initial scaffold'),
-      ('Android engine', 'Native Kotlin adapter not implemented'),
+      ('Python runtime', diagnostics['pythonVersion']?.toString() ?? 'Not reported'),
+      ('yt-dlp', diagnostics['ytDlpVersion']?.toString() ?? 'Not installed'),
+      ('yt-dlp-ejs', diagnostics['ytDlpEjsVersion']?.toString() ?? 'Not installed'),
+      ('Deno', diagnostics['javascriptRuntimeVersion']?.toString() ?? 'Not bundled/configured'),
+      ('FFmpeg', diagnostics['ffmpegVersion']?.toString() ?? 'Not bundled/configured'),
+      ('FFprobe', diagnostics['ffprobeVersion']?.toString() ?? 'Not bundled/configured'),
+      ('Output validation', diagnostics['mediaVerification'] == true
+          ? 'Readable file and audio/video stream verified'
+          : 'Development mode: regular, readable, non-empty file only'),
+      ('Task persistence', 'Session-only; closes clear queue and history'),
+      ('Android engine', 'Not supported in this implementation stage'),
       ('Pause / resume', capabilities['pauseMode']?.toString() ?? 'Not available'),
       ('Cookies and proxy', 'Not implemented; no credentials are stored'),
       ('Updates', 'Not implemented'),
@@ -747,7 +916,6 @@ class SettingsPage extends StatelessWidget {
               ListTile(
                 title: Text(entries[index].$1, style: const TextStyle(fontWeight: FontWeight.w700)),
                 subtitle: Text(entries[index].$2),
-                trailing: const Icon(Icons.chevron_right_rounded),
               ),
               if (index != entries.length - 1) const Divider(height: 1, indent: 16, endIndent: 16),
             ],

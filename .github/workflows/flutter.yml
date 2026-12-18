@@ -1,26 +1,19 @@
-name: Flutter checks
+name: Flutter checks and Linux x64 build validation
 
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  desktop:
-    name: Flutter ${{ matrix.platform }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            platform: windows
-          - os: ubuntu-latest
-            platform: linux
-          - os: macos-latest
-            platform: macos
+  flutter-tests:
+    name: Flutter analysis and tests
+    runs-on: ubuntu-22.04
+    env:
+      DIAGNOSTIC_DIR: /tmp/harp-flutter-diagnostics
     steps:
       - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
@@ -28,53 +21,150 @@ jobs:
           flutter-version: '3.50.3'
           channel: stable
           cache: true
-      - name: Install Linux desktop build dependencies
-        if: matrix.platform == 'linux'
+      - name: Prepare diagnostics directory
+        if: always()
+        run: mkdir -p "$DIAGNOSTIC_DIR"
+      - name: Capture Flutter and Dart toolchain
+        if: always()
+        run: |
+          set +e
+          {
+            echo '=== Flutter version ==='
+            flutter --version
+            echo
+            echo '=== Dart version ==='
+            dart --version
+            echo
+            echo '=== Flutter doctor ==='
+            flutter doctor -v
+          } > "$DIAGNOSTIC_DIR/toolchain.log" 2>&1
+          printf 'workflow_run_id=%s\nworkflow_run_attempt=%s\ncommit=%s\n' \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" \
+            > "$DIAGNOSTIC_DIR/run-info.txt"
+      - name: Resolve packages
+        id: resolve
+        working-directory: apps/app
+        run: |
+          set +e
+          flutter pub get 2>&1 | tee "$DIAGNOSTIC_DIR/resolve.log"
+          status=${PIPESTATUS[0]}
+          printf '%s\n' "$status" > "$DIAGNOSTIC_DIR/resolve.exit"
+          exit "$status"
+      - name: Check Dart formatting
+        id: format
+        if: always() && steps.resolve.outcome == 'success'
+        working-directory: apps/app
+        run: |
+          set +e
+          dart format --output=none --set-exit-if-changed lib test 2>&1 | tee "$DIAGNOSTIC_DIR/format.log"
+          status=${PIPESTATUS[0]}
+          printf '%s\n' "$status" > "$DIAGNOSTIC_DIR/format.exit"
+          exit "$status"
+      - name: Analyze Dart code
+        id: analyze
+        if: always() && steps.resolve.outcome == 'success'
+        working-directory: apps/app
+        run: |
+          set +e
+          flutter analyze 2>&1 | tee "$DIAGNOSTIC_DIR/analyze.log"
+          status=${PIPESTATUS[0]}
+          printf '%s\n' "$status" > "$DIAGNOSTIC_DIR/analyze.exit"
+          exit "$status"
+      - name: Run Flutter tests
+        id: tests
+        if: always() && steps.resolve.outcome == 'success'
+        working-directory: apps/app
+        run: |
+          set +e
+          flutter test --reporter=expanded \
+            --file-reporter=json:"$DIAGNOSTIC_DIR/flutter-test.json" \
+            2>&1 | tee "$DIAGNOSTIC_DIR/tests.log"
+          status=${PIPESTATUS[0]}
+          printf '%s\n' "$status" > "$DIAGNOSTIC_DIR/tests.exit"
+          exit "$status"
+      - name: Summarize Flutter diagnostics
+        if: always()
+        run: |
+          set -euo pipefail
+          summary="$GITHUB_STEP_SUMMARY"
+          printf '## Flutter 3.50.3 diagnostics\n\n' >> "$summary"
+          for check in resolve format analyze tests; do
+            status_file="$DIAGNOSTIC_DIR/${check}.exit"
+            if [[ -f "$status_file" ]]; then
+              status="$(cat "$status_file")"
+            else
+              status='not run (dependency resolution or setup failed)'
+            fi
+            printf -- '- **%s:** `%s`\n' "$check" "$status" >> "$summary"
+            if [[ "$status" != '0' && "$status" != 'not run (dependency resolution or setup failed)' ]]; then
+              echo "::error title=Flutter ${check} failed::Exit code ${status}; see the uploaded flutter-diagnostics artifact."
+            fi
+          done
+          if [[ -f apps/app/pubspec.lock ]]; then
+            cp apps/app/pubspec.lock "$DIAGNOSTIC_DIR/pubspec.lock"
+          fi
+          printf '\nRaw logs and the JSON test report are in the uploaded artifact.\n' >> "$summary"
+      - name: Upload Flutter diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flutter-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/harp-flutter-diagnostics/
+          if-no-files-found: warn
+          retention-days: 7
+
+  linux-runner-build:
+    name: Linux x64 Flutter UI build validation (not a downloader)
+    needs: flutter-tests
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+      - name: Install Linux build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
-      - name: Generate platform runner
-        working-directory: apps/app
-        run: flutter create --platforms=${{ matrix.platform }} --project-name local_media_downloader .
       - name: Resolve packages
         working-directory: apps/app
         run: flutter pub get
-      - name: Analyze Dart code
+      - name: Build Linux x64 release UI
         working-directory: apps/app
-        run: flutter analyze
-      - name: Run widget tests
+        run: flutter build linux --release
+      - name: Verify the Flutter bundle's direct shared-library dependencies
         working-directory: apps/app
-        run: flutter test
-      - name: Build desktop app
+        run: |
+          ldd build/linux/x64/release/bundle/local_media_downloader | tee /tmp/harp-ldd.txt
+          if grep -q 'not found' /tmp/harp-ldd.txt; then
+            echo 'A direct shared-library dependency was not resolved on Ubuntu 22.04.' >&2
+            exit 1
+          fi
+      - name: Prepare UI-preview-only artifact and checksums
         working-directory: apps/app
-        run: flutter build ${{ matrix.platform }} --debug
-
-  android-ui:
-    name: Android UI build (engine adapter pending)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-java@v5
+        run: |
+          set -euo pipefail
+          bundle='build/linux/x64/release/bundle'
+          test -x "$bundle/local_media_downloader"
+          output='/tmp/harp-linux-x64-ui-preview'
+          rm -rf "$output"
+          mkdir -p "$output"
+          cp -a "$bundle" "$output/bundle"
+          (
+            cd "$output/bundle"
+            find . -type f -print0 | sort -z | xargs -0 sha256sum
+          ) > "$output/SHA256SUMS"
+          cat > "$output/NOTICE.txt" <<'EOF'
+          Harp Flutter UI preview only. This artifact is not a downloader package.
+          It does not contain the private CPython/yt-dlp/EJS/Deno/FFmpeg runtime.
+          It is a CI validation artifact and is not cleared for public distribution.
+          EOF
+      - name: Upload Linux x64 UI preview (not a downloader)
+        uses: actions/upload-artifact@v4
         with:
-          distribution: temurin
-          java-version: '17'
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.50.3'
-          channel: stable
-          cache: true
-      - name: Generate Android runner
-        working-directory: apps/app
-        run: flutter create --platforms=android --project-name local_media_downloader .
-      - name: Resolve packages
-        working-directory: apps/app
-        run: flutter pub get
-      - name: Analyze Dart code
-        working-directory: apps/app
-        run: flutter analyze
-      - name: Run widget tests
-        working-directory: apps/app
-        run: flutter test
-      - name: Build debug APK
-        working-directory: apps/app
-        run: flutter build apk --debug
+          name: harp-linux-x64-ui-preview-${{ github.run_id }}
+          path: /tmp/harp-linux-x64-ui-preview/
+          if-no-files-found: error
+          retention-days: 7

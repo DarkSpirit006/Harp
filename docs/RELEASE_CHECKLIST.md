@@ -5,13 +5,15 @@ Harp is not release-ready. Use this checklist before publishing builds or claimi
 ## Repository and product identity
 
 - [ ] Choose a final product name after trademark, domain, and app-store searches; Harp is provisional.
-- [ ] Select a project license after reviewing the exact dependencies and distribution model; no license is currently selected.
+- [ ] Confirm the rights-holder can license all Harp-owned source, including imported/generated code and contributor assignments.
+- [ ] Only after rights are confirmed, record the owner's GPL-3.0-or-later selection in canonical license/copyright notices; contributor-list evidence alone is not proof of title.
 - [ ] Add complete third-party notices, source/provenance information, and FFmpeg build configuration for every release asset.
 - [ ] Configure repository owner/contact and private vulnerability reporting.
 
 ## Application and platforms
 
-- [ ] Generate and commit only the platform runners that are actually supported.
+- [x] Check in the Flutter 3.50.3 Linux runner; a legacy script can assemble an explicitly UI-only Debian preview, but CI no longer creates or uploads it and it is not a downloader.
+- [ ] Add reviewed platform runners and packaging for each platform only after its engine integration is implemented.
 - [ ] Add durable SQLite persistence and tested migrations.
 - [ ] Implement Android Kotlin engine adapter, background lifecycle, notifications, MediaStore/SAF publishing, and API/ABI tests.
 - [ ] Bundle or document a reproducible desktop engine runtime (Python, yt-dlp, EJS, JavaScript runtime, FFmpeg/FFprobe).
